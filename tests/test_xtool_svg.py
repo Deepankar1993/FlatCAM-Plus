@@ -70,8 +70,7 @@ def test_empty_ops_skipped_and_ids_emitted():
     svg = write_svg([SvgOp('op-trace', COL_TRACE, LineString(), 'stroke', 0.05)] + SAMPLE_OPS, FRAME)
     root = ET.fromstring(svg)
     ids = [g.get('id') for g in root if g.tag.endswith('g')]
-    assert ids == ['op-outline', 'op-trace', 'op-pad', 'op-mark-cross', 'op-label'][0:0] + \
-        ['op-outline', 'op-trace', 'op-pad', 'op-mark-cross', 'op-label']
+    assert ids == ['op-outline', 'op-trace', 'op-pad', 'op-mark-cross', 'op-label']
     empty = write_svg([SvgOp('op-x', COL_TRACE, LineString(), 'stroke', 0.05)], FRAME)
     assert '<g' not in empty
 
