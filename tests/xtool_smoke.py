@@ -156,6 +156,85 @@ def run_tests(app_qt, fc, out_dir):
     record("async_export_outline_written", os.path.isfile(target), target)
     left = [n for n in fc.collection.get_names() if n.startswith("_xtool_tmp_")]
     record("no_temp_objects_left_async", not left, str(left))
+    record("buttons_reenabled_after_async", tool.ui.export_button.isEnabled(), "")
+
+    # a failing CNC phase must not leave old G-code next to the new SVGs
+    async_dir = os.path.join(out_dir, "smoke_async")
+    cnc_files = ["smoke_async_" + s for s in ("marks_drill.nc", "drill.nc", "drill.drl", "outline.nc")]
+    had_old = all(os.path.isfile(os.path.join(async_dir, f)) for f in cnc_files)
+
+    def _boom(cmd):
+        raise RuntimeError("simulated Tcl failure")
+
+    tool._tcl = _boom
+    try:
+        summary = tool._export_sync()
+    finally:
+        del tool._tcl
+    _pump(app_qt, 10)
+    left_cnc = [f for f in cnc_files if os.path.isfile(os.path.join(async_dir, f))]
+    record("cnc_failure_reported", bool(summary and summary.get('cnc_error')), str(summary and summary.get('cnc_error')))
+    record("cnc_failure_removes_old_gcode", had_old and not left_cnc, "had_old=%s left=%s" % (had_old, left_cnc))
+    record("cnc_failure_keeps_svg", os.path.isfile(os.path.join(async_dir, "smoke_async_top_laser.svg")), "")
+    left = [n for n in fc.collection.get_names() if n.startswith("_xtool_tmp_")]
+    record("no_temp_objects_left_failure", not left, str(left))
+    record("buttons_reenabled_after_failure", tool.ui.export_button.isEnabled(), "")
+
+    # the user's cncjob_prepend snippet follows the alignment preamble
+    opts = getattr(fc.options, 'options', fc.options)
+    prev_prepend = opts.get('cncjob_prepend', '')
+    dict.__setitem__(opts, 'cncjob_prepend', '(USER PREPEND)')
+    try:
+        tool.ui.name_entry.set_value("smoke prepend")
+        tool._export_sync()
+        _pump(app_qt, 10)
+        txt = open(os.path.join(out_dir, "smoke_prepend", "smoke_prepend_outline.nc"), encoding="utf-8").read()
+        i_b, i_p = txt.find("over mark B"), txt.find("(USER PREPEND)")
+        record("user_prepend_after_preamble", 0 < i_b < i_p, "B at %d, prepend at %d" % (i_b, i_p))
+    finally:
+        dict.__setitem__(opts, 'cncjob_prepend', prev_prepend)
+
+    # inch project: the same 8 mm-number square is now 8 inch; the CNC files must still be mm
+    opts = getattr(fc.options, 'options', fc.options)
+    prev_units, prev_app, prev_io = opts['units'], fc.app_units, fc.f_handlers.app_units
+    dict.__setitem__(opts, 'units', 'IN')
+    fc.app_units = 'IN'
+    fc.f_handlers.app_units = 'IN'
+    try:
+        tool._board_cache.clear()
+        tool.ui.name_entry.set_value("smoke inch")
+        tool.on_suggest_marks()
+        _pump(app_qt)
+        reg_in = tool.registration_from_ui()
+        pre_rapid = opts['tools_drill_feedrate_rapid']
+        summary = tool._export_sync()
+        _pump(app_qt, 10)
+        record("inch_units_restored", fc.app_units == 'IN' and opts['units'] == 'IN'
+               and fc.f_handlers.app_units == 'IN'
+               and opts['tools_drill_feedrate_rapid'] == pre_rapid, "")
+        inch_dir = os.path.join(out_dir, "smoke_inch")
+        drill = open(os.path.join(inch_dir, "smoke_inch_drill.nc"), encoding="utf-8").read()
+        outl = open(os.path.join(inch_dir, "smoke_inch_outline.nc"), encoding="utf-8").read()
+        b = "X%.4f Y%.4f" % (reg_in.b.x - reg_in.a.x, reg_in.b.y - reg_in.a.y)
+        # outline 1..9 in -> 25.4..228.6 mm; margin 8 mm -> A = 17.4, B = 236.6 -> B - A = 219.2
+        record("inch_mark_B_in_mm", b == "X219.2000 Y219.2000" and b in drill and b in outl, b)
+        record("inch_gcode_G21", "G21" in drill and "G21" in outl and "G20" not in drill + outl, "")
+        record("inch_drill_feed_mm", "F100.00" in drill and "Z-1.8000" in drill, "")
+        record("inch_drill_single_plunge", drill.count("G01 Z-") == drill.count("G01 Z-1.8000"), "")
+        record("inch_toolchange_z_mm", "(Z Toolchange: 381" in drill, "15 in -> 381 mm")
+        record("inch_outline_feeds_mm", "F150.00" in outl and "F100.00" in outl and "Z-0.2500" in outl
+               and "Z-0.5000" in outl, "feed 150, plunge 100 (drill feed), dpp 0.25 mm")
+        # outline 25.4..228.6 mm, minus A (17.4), offset 0.4 mm outward -> 7.6 .. 211.6
+        record("inch_outline_coords_mm", "X7.6000" in outl and "X211.6000" in outl, "")
+        left = [n for n in fc.collection.get_names() if n.startswith("_xtool_tmp_")]
+        record("no_temp_objects_left_inch", not left, str(left))
+    except Exception as e:
+        record("inch_case", False, repr(e))
+        traceback.print_exc()
+    finally:
+        dict.__setitem__(opts, 'units', prev_units)
+        fc.app_units = prev_app
+        fc.f_handlers.app_units = prev_io
 
 
 def main():

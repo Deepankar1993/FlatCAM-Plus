@@ -51,7 +51,8 @@ class JobResult:
 
 
 def sanitise_name(name):
-    out = re.sub(r'[^A-Za-z0-9_.-]', '_', name or '')
+    """File/folder-safe board name; never empty, never '.', '..' or a hidden (dot) name."""
+    out = re.sub(r'[^A-Za-z0-9_.-]', '_', name or '').lstrip('.')
     return out or 'board'
 
 

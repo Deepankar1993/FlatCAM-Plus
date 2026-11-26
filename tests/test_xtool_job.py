@@ -138,6 +138,13 @@ def test_board_name_sanitised():
     assert sanitise_name('::') == '__' and sanitise_name('') == 'board'
 
 
+def test_board_name_never_dot_or_hidden():
+    assert sanitise_name('.') == 'board' and sanitise_name('..') == 'board'
+    assert sanitise_name('...') == 'board'
+    assert sanitise_name('.hidden') == 'hidden'
+    assert sanitise_name('a.b') == 'a.b'
+
+
 def test_stale_files_listed_for_removal():
     exp = job_files_for('demo', double_sided=False, has_top_legend=False, has_bottom_legend=False)
     assert stale_files(['demo_bottom_laser.svg', 'demo_top_laser.svg', 'other.txt'],
