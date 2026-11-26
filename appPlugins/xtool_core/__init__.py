@@ -8,3 +8,9 @@ __all__ = ['COL_PAD', 'COL_TRACE', 'COL_OUTLINE', 'COL_MARK_RING', 'COL_MARK_CRO
            'COL_LEGEND', 'COL_LABEL', 'MARK_DIA_CHOICES', 'XToolSettings',
            'Mark', 'Registration', 'CopperParts', 'classify_copper', 'pad_rings',
            'trace_lines']
+from .marks import mark_ring, mark_cross, mark_extent
+from .svg_writer import SvgOp, write_svg
+from .stroke_font import text_to_polygons
+
+__all__ += ['mark_ring', 'mark_cross', 'mark_extent', 'SvgOp', 'write_svg',
+            'text_to_polygons']

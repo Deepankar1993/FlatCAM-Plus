@@ -1,0 +1,100 @@
+"""Headless unit tests for xtool_core marks, SVG writer, stroke font."""
+import math
+import os
+import sys
+import xml.etree.ElementTree as ET
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, _ROOT)
+sys.path.insert(0, os.path.join(_ROOT, "appPlugins"))
+
+from shapely.geometry import box, LineString, Point
+
+from xtool_core import (Mark, SvgOp, write_svg, mark_ring, mark_cross, mark_extent,
+                        text_to_polygons, COL_OUTLINE, COL_TRACE, COL_PAD,
+                        COL_MARK_CROSS, COL_LABEL)
+
+FRAME = (-5, -5, 75, 55)
+SAMPLE_OPS = [
+    SvgOp('op-outline', COL_OUTLINE, box(0, 0, 70, 50).exterior, 'stroke', 0.05),
+    SvgOp('op-trace', COL_TRACE, LineString([(1, 1), (20, 1.5e-7)]), 'stroke', 0.05),
+    SvgOp('op-pad', COL_PAD, mark_ring(Mark(5, 5), 3.175), 'fill'),
+    SvgOp('op-mark-cross', COL_MARK_CROSS, mark_cross(Mark(5, 5), 3.175), 'stroke', 0.05),
+    SvgOp('op-label', COL_LABEL, text_to_polygons('W0.10', 2.0, (0, 0)), 'fill'),
+]
+
+
+def test_svg_root_and_viewbox():
+    svg = write_svg([SvgOp('op-outline', COL_OUTLINE, box(0, 0, 70, 50).exterior, 'stroke', 0.05)],
+                    (-5, -5, 75, 55))
+    root = ET.fromstring(svg)
+    assert root.get('width') == '80.0000mm' and root.get('height') == '60.0000mm'
+    assert root.get('viewBox') == '0 0 80.0000 60.0000'
+
+
+def test_svg_forbidden_elements_absent():
+    svg = write_svg(SAMPLE_OPS, FRAME)
+    for bad in ('transform', '<text', '<rect', '<circle', '<style', '<image', 'e-0', 'e+0'):
+        assert bad not in svg, bad
+
+
+def test_y_flip_in_coordinates():
+    svg = write_svg([SvgOp('op-trace', COL_TRACE, LineString([(0, 0), (0, 10)]), 'stroke', 0.05)],
+                    (0, 0, 10, 10))
+    assert 'M0.0000 10.0000' in svg and 'L0.0000 0.0000' in svg
+
+
+def test_fill_op_uses_evenodd_and_no_stroke():
+    svg = write_svg([SvgOp('op-pad', COL_PAD, mark_ring(Mark(5, 5), 3.175), 'fill')], (0, 0, 10, 10))
+    assert 'fill-rule="evenodd"' in svg and 'fill="#FF0000"' in svg and 'stroke="none"' in svg
+
+
+def test_mark_ring_dimensions():
+    r = mark_ring(Mark(0, 0), 3.175)
+    assert abs(r.area - math.pi * ((4.175 / 2) ** 2 - (3.175 / 2) ** 2)) < 0.02
+
+
+def test_mark_cross_gap_in_centre():
+    c = mark_cross(Mark(0, 0), 3.175)
+    assert c.intersection(Point(0, 0).buffer(4.175 / 2 - 1e-6)).length < 1e-9
+    assert abs(c.length - 2 * ((3.175 + 6) - 4.175)) < 0.01
+    assert mark_extent(Mark(0, 0), 3.175) == (3.175 + 6) / 2
+
+
+def test_text_is_polygons():
+    t = text_to_polygons('W0.10', 2.0, (0, 0))
+    assert t.area > 0 and t.geom_type in ('Polygon', 'MultiPolygon')
+
+
+def test_empty_ops_skipped_and_ids_emitted():
+    svg = write_svg([SvgOp('op-trace', COL_TRACE, LineString(), 'stroke', 0.05)] + SAMPLE_OPS, FRAME)
+    root = ET.fromstring(svg)
+    ids = [g.get('id') for g in root if g.tag.endswith('g')]
+    assert ids == ['op-outline', 'op-trace', 'op-pad', 'op-mark-cross', 'op-label'][0:0] + \
+        ['op-outline', 'op-trace', 'op-pad', 'op-mark-cross', 'op-label']
+    empty = write_svg([SvgOp('op-x', COL_TRACE, LineString(), 'stroke', 0.05)], FRAME)
+    assert '<g' not in empty
+
+
+def test_text_glyph_coverage():
+    for ch in '0123456789.WGSDmx-:/ ':
+        text_to_polygons(ch, 2.0, (0, 0))
+
+
+def _run_all():
+    fns = [v for k, v in sorted(globals().items())
+           if k.startswith("test_") and callable(v)]
+    failed = 0
+    for fn in fns:
+        try:
+            fn()
+            print("PASS", fn.__name__)
+        except Exception as e:  # noqa
+            failed += 1
+            print("FAIL", fn.__name__, "->", repr(e))
+    print("\n%d passed, %d failed, %d total" % (len(fns) - failed, failed, len(fns)))
+    return failed
+
+
+if __name__ == "__main__":
+    sys.exit(1 if _run_all() else 0)
