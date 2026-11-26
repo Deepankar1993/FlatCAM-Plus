@@ -194,6 +194,26 @@ def run_tests(app_qt, fc, out_dir):
            "M05 at %s, last plunge at %s" % (stops, plunges[-1:] if plunges else None))
     if os.environ.get("XTOOL_SMOKE_DUMP"):
         print(dtext)
+
+    # drillcncjob -order: only fwd / none (alias no); a bad value is a visible Tcl error
+    from appAutomation.job_runner import is_failure_result
+
+    def _tcl_try(cmd):
+        try:
+            res = fc.shell.tcl.eval(cmd)
+            return not is_failure_result(res), str(res)
+        except Exception as e:
+            return False, repr(e)
+
+    ok_rev, msg_rev = _tcl_try("drillcncjob sq_drills -drillz -1 -toolchangez 15 -order rev -outname _ord_rev")
+    # raise_tcl_error() shows the message in the Tcl shell; the command returns 'fail', no object
+    record("order_rev_rejected", not ok_rev and "_ord_rev" not in fc.collection.get_names(), msg_rev[:100])
+    ok_no, msg_no = _tcl_try("drillcncjob sq_drills -drillz -1 -toolchangez 15 -order no -outname _ord_no")
+    record("order_no_alias_accepted", ok_no and "_ord_no" in fc.collection.get_names(), msg_no[:100])
+    for n in ("_ord_rev", "_ord_no"):
+        if fc.collection.get_by_name(n) is not None:
+            fc.collection.delete_by_name(n, select_project=False)
+    _pump(app_qt)
     tool.ui.drills_combo.set_value("(none)")
     tool.ui.name_entry.set_value("smoke board")
     _pump(app_qt)
