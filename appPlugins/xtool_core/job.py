@@ -122,6 +122,9 @@ def _outline_polygon(outline):
     return unary_union(found) if found else None
 
 
+outline_polygon = _outline_polygon     # public name for the plugin UI
+
+
 def frame_ops(outline, marks, s, mirror=None, mirror_pt=None):
     """Outline (if any) plus mark ring/cross ops; mirror callables default to identity."""
     mirror = mirror or (lambda g: g)

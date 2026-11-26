@@ -21,6 +21,7 @@ MODULES = [
     "test_xtool_job",
     "test_xtool_patterns",
     "test_xtool_defaults",
+    "test_xtool_adapter",
 ]
 
 

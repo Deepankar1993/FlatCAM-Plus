@@ -1,0 +1,815 @@
+# ##########################################################
+# FlatCAM Evo: xTool Job Plugin                            #
+# File Author: FlatCAM Evo Team                            #
+# MIT Licence                                              #
+# ##########################################################
+
+import os
+import re
+
+from PyQt6 import QtWidgets, QtGui, QtCore
+from shapely.geometry import LineString, Point, box
+from shapely.ops import unary_union
+
+from appTool import AppTool
+from appGUI.GUIElements import (VerticalScrollArea, FCLabel, FCButton, FCFrame, GLay, FCEntry,
+                                FCComboBox, FCDoubleSpinner, RadioSet)
+from appPlugins.xtool_core import (XToolSettings, Registration, Mark, MARK_DIA_CHOICES,
+                                   BoardInput, mark_ring, mark_cross, guess_layers,
+                                   geom_to_mm, tools_to_mm, outline_polygon, NONE_LABEL)
+
+import logging
+import gettext
+import appTranslation as fcTranslate
+import builtins
+
+fcTranslate.apply_language('strings')
+if '_' not in builtins.__dict__:
+    _ = gettext.gettext
+
+log = logging.getLogger('base')
+
+# Ctrl+Alt+X is "abort current task" and Ctrl+Alt+J is Job Automation.
+SHORTCUT = 'Ctrl+Alt+T'
+
+_RED = '#d93025'
+_AMBER = '#e69500'
+_GREEN = '#1e8e3e'
+
+
+class ToolXTool(AppTool):
+    plugin_tooltip = _("Exports a double-sided PCB job for the xTool laser: isolation, legend and test-pattern SVGs "
+                       "plus drill/outline G-Code, all sharing two registration marks.")
+
+    def __init__(self, app):
+        AppTool.__init__(self, app)
+
+        self.app = app
+        self.decimals = self.app.decimals
+        self.canvas = self.app.plotcanvas
+
+        self.ui = XToolUI(layout=self.layout, app=self.app)
+        self.pluginName = self.ui.pluginName
+
+        # True while the UI is filled programmatically (no re-suggest / re-validate storms)
+        self._loading = False
+        # 'a' / 'b' while waiting for a canvas click, else None
+        self._pick_which = None
+        self._pick_connected = False
+        self.mr = None
+        # the board name we generated last, so that a hand-edited name is never overwritten
+        self._auto_name = ''
+        # True while our marks are on app.tool_shapes
+        self._drawn = False
+        # {(outline name, top copper name): (bounds_mm, board_poly)}
+        self._board_cache = {}
+
+        self.connect_signals_at_init()
+
+    # ------------------------------------------------------------------ units
+    @property
+    def unit_factor(self):
+        """Multiply app units by this to get millimetres."""
+        return 25.4 if str(self.app.app_units).upper() == 'IN' else 1.0
+
+    # -------------------------------------------------------------- plugin shell
+    def run(self, toggle=True):
+        self.app.defaults.report_usage("ToolXTool()")
+
+        if toggle:
+            if self.app.ui.splitter.sizes()[0] == 0:
+                self.app.ui.splitter.setSizes([1, 1])
+            found_idx = None
+            for idx in range(self.app.ui.notebook.count()):
+                if self.app.ui.notebook.widget(idx).objectName() == "plugin_tab":
+                    found_idx = idx
+                    break
+            if not found_idx:
+                try:
+                    self.app.ui.notebook.addTab(self.app.ui.plugin_tab, _("Plugin"))
+                except RuntimeError:
+                    self.app.ui.plugin_tab = QtWidgets.QWidget()
+                    self.app.ui.plugin_tab.setObjectName("plugin_tab")
+                    self.app.ui.plugin_tab_layout = QtWidgets.QVBoxLayout(self.app.ui.plugin_tab)
+                    self.app.ui.plugin_tab_layout.setContentsMargins(2, 2, 2, 2)
+                    self.app.ui.plugin_scroll_area = VerticalScrollArea()
+                    self.app.ui.plugin_tab_layout.addWidget(self.app.ui.plugin_scroll_area)
+                    self.app.ui.notebook.addTab(self.app.ui.plugin_tab, _("Plugin"))
+                self.app.ui.notebook.setCurrentWidget(self.app.ui.plugin_tab)
+            try:
+                if self.app.ui.plugin_scroll_area.widget().objectName() == self.pluginName and found_idx:
+                    if not self.app.ui.notebook.currentWidget() is self.app.ui.plugin_tab:
+                        self.app.ui.notebook.setCurrentWidget(self.app.ui.plugin_tab)
+                    else:
+                        self.app.ui.notebook.setCurrentWidget(self.app.ui.properties_tab)
+                        self.app.ui.notebook.removeTab(2)
+                        if not self.app.collection.get_list():
+                            self.app.ui.splitter.setSizes([0, 1])
+            except AttributeError:
+                pass
+        else:
+            if self.app.ui.splitter.sizes()[0] == 0:
+                self.app.ui.splitter.setSizes([1, 1])
+
+        super().run()
+        self.set_tool_ui()
+        self.app.ui.notebook.setTabText(2, _("xTool Job"))
+
+    def install(self, icon=None, separator=None, **kwargs):
+        AppTool.install(self, icon, separator, shortcut=SHORTCUT, **kwargs)
+
+    def connect_signals_at_init(self):
+        ui = self.ui
+        for combo in (ui.top_copper_combo, ui.outline_combo):
+            combo.currentIndexChanged.connect(self.on_layers_changed)
+        ui.flip_method_radio.activated_custom.connect(self.on_registration_mode_changed)
+        ui.flip_dir_radio.activated_custom.connect(self.on_registration_mode_changed)
+        ui.margin_entry.valueChanged.connect(self.on_registration_mode_changed)
+        ui.suggest_button.clicked.connect(self.on_suggest_marks)
+
+        ui.ax_entry.editingFinished.connect(lambda: self.on_mark_edited('a'))
+        ui.ay_entry.editingFinished.connect(lambda: self.on_mark_edited('a'))
+        ui.bx_entry.editingFinished.connect(lambda: self.on_mark_edited('b'))
+        ui.by_entry.editingFinished.connect(lambda: self.on_mark_edited('b'))
+        ui.pick_a_button.clicked.connect(lambda: self.on_pick_mark('a'))
+        ui.pick_b_button.clicked.connect(lambda: self.on_pick_mark('b'))
+
+        for w in (ui.line_width_entry, ui.step_entry, ui.gap_entry):
+            w.valueChanged.connect(self.update_export_enabled)
+        ui.mark_dia_combo.currentTextChanged.connect(self.on_mark_dia_changed)
+        ui.name_entry.textChanged.connect(self.update_export_enabled)
+
+        ui.out_dir_button.clicked.connect(self.on_choose_out_dir)
+        ui.refresh_button.clicked.connect(self.refresh_layer_combos)
+        ui.export_button.clicked.connect(self.on_export)
+        ui.export_tests_button.clicked.connect(self.on_export_tests)
+
+    # ------------------------------------------------------------- UI loading
+    def set_tool_ui(self):
+        opts = self.app.options
+        self._loading = True
+        try:
+            ui = self.ui
+            ui.line_width_entry.set_value(float(opts['tools_xtool_line_width']))
+            ui.step_entry.set_value(float(opts['tools_xtool_step']))
+            ui.gap_entry.set_value(float(opts['tools_xtool_gap']))
+            ui.margin_entry.set_value(float(opts['tools_xtool_margin']))
+            ui.flip_method_radio.set_value(opts['tools_xtool_flip_method'])
+            ui.flip_dir_radio.set_value(opts['tools_xtool_flip_dir'])
+            self._set_mark_dia(float(opts['tools_xtool_mark_dia']))
+
+            ui.drill_z_entry.set_value(float(opts['tools_xtool_drill_z']))
+            ui.drill_feed_entry.set_value(float(opts['tools_xtool_drill_feed']))
+            ui.spindle_entry.set_value(float(opts['tools_xtool_spindle']))
+            ui.outline_z_entry.set_value(float(opts['tools_xtool_outline_z']))
+            ui.outline_dpp_entry.set_value(float(opts['tools_xtool_outline_dpp']))
+            ui.outline_feed_entry.set_value(float(opts['tools_xtool_outline_feed']))
+            ui.outline_tooldia_entry.set_value(float(opts['tools_xtool_outline_tooldia']))
+            ui.out_dir_entry.set_value(str(opts['tools_xtool_out_dir']))
+
+            ui.pp_combo.clear()
+            pps = sorted(self.app.preprocessors.keys())
+            ui.pp_combo.addItems(pps)
+            wanted = opts['tools_xtool_pp']
+            if wanted in pps:
+                ui.pp_combo.set_value(wanted)
+
+            self._board_cache.clear()
+            self.refresh_layer_combos(guess=True, suggest=False)
+        finally:
+            self._loading = False
+
+        self.on_suggest_marks()
+
+    def _set_mark_dia(self, val):
+        text = ('%.4f' % val).rstrip('0').rstrip('.')
+        combo = self.ui.mark_dia_combo
+        idx = combo.findText(text)
+        if idx >= 0:
+            combo.setCurrentIndex(idx)
+        else:
+            combo.setEditText(text)
+
+    # ----------------------------------------------------------- layer combos
+    def _objects(self, kind):
+        out = []
+        for obj in self.app.collection.get_list():
+            if obj.kind == kind:
+                out.append(obj)
+        return out
+
+    def _obj_by_name(self, name, kind):
+        if not name or name == NONE_LABEL:
+            return None
+        for obj in self._objects(kind):
+            if obj.obj_options['name'] == name:
+                return obj
+        return None
+
+    def refresh_layer_combos(self, *args, guess=False, suggest=True):
+        """Repopulate the layer combos from the project; keep selections that still exist."""
+        ui = self.ui
+        gerbers = [o.obj_options['name'] for o in self._objects('gerber')]
+        excellons = [o.obj_options['name'] for o in self._objects('excellon')]
+        guessed = guess_layers(gerbers, excellons) if guess else {}
+
+        was_loading = self._loading
+        self._loading = True
+        try:
+            for role, combo, names, optional in (
+                    ('top_copper', ui.top_copper_combo, gerbers, False),
+                    ('bottom_copper', ui.bottom_copper_combo, gerbers, True),
+                    ('top_legend', ui.top_legend_combo, gerbers, True),
+                    ('bottom_legend', ui.bottom_legend_combo, gerbers, True),
+                    ('outline', ui.outline_combo, gerbers, True),
+                    ('drills', ui.drills_combo, excellons, True)):
+                keep = None if guess else combo.currentText()
+                combo.clear()
+                if optional:
+                    combo.addItem(NONE_LABEL)
+                combo.addItems(names)
+                # bottom layers are never auto-picked: choosing one is what makes the job double sided
+                auto = None if role in ('bottom_copper', 'bottom_legend') else guessed.get(role)
+                pick = keep if keep in names else auto
+                if pick in names:
+                    combo.setCurrentText(pick)
+                elif not optional and names:
+                    combo.setCurrentIndex(0)
+                else:
+                    combo.setCurrentIndex(0)
+            if not ui.name_entry.text().strip() or ui.name_entry.text() == self._auto_name:
+                self._auto_name = self._derive_board_name(ui.top_copper_combo.currentText())
+                ui.name_entry.setText(self._auto_name)
+        finally:
+            self._loading = was_loading
+        self._board_cache.clear()
+        if suggest and not was_loading:
+            self.on_suggest_marks()
+
+    @staticmethod
+    def _derive_board_name(top_name):
+        stem = os.path.splitext(top_name or '')[0]
+        stem = re.sub(r'[-_. ]?(F[._]Cu|top|gtl)$', '', stem, flags=re.IGNORECASE)
+        return stem or 'board'
+
+    def on_layers_changed(self, *args):
+        if self._loading:
+            return
+        if not self.ui.name_entry.text().strip() or self.ui.name_entry.text() == self._auto_name:
+            self._auto_name = self._derive_board_name(self.ui.top_copper_combo.currentText())
+            self.ui.name_entry.setText(self._auto_name)
+        self.on_suggest_marks()
+
+    # ---------------------------------------------------------- settings / marks
+    def settings_from_ui(self):
+        ui = self.ui
+        try:
+            mark_dia = float(ui.mark_dia_combo.currentText().replace(',', '.'))
+        except ValueError:
+            raise ValueError(_("Mark diameter must be a number."))
+        return XToolSettings(
+            line_width=ui.line_width_entry.get_value(),
+            step=ui.step_entry.get_value(),
+            gap=ui.gap_entry.get_value(),
+            margin=ui.margin_entry.get_value(),
+            mark_dia=mark_dia,
+            flip_method=ui.flip_method_radio.get_value(),
+            flip_dir=ui.flip_dir_radio.get_value())
+
+    def _read_mark(self, which):
+        xe, ye = (self.ui.ax_entry, self.ui.ay_entry) if which == 'a' else (self.ui.bx_entry, self.ui.by_entry)
+        try:
+            return Mark(float(xe.text().replace(',', '.')), float(ye.text().replace(',', '.')))
+        except ValueError:
+            return None
+
+    def _write_mark(self, which, mark):
+        xe, ye = (self.ui.ax_entry, self.ui.ay_entry) if which == 'a' else (self.ui.bx_entry, self.ui.by_entry)
+        xe.setText('%.4f' % mark.x)
+        ye.setText('%.4f' % mark.y)
+
+    def registration_from_ui(self):
+        """Registration from the mark fields, or None while either mark is empty/invalid."""
+        a, b = self._read_mark('a'), self._read_mark('b')
+        if a is None or b is None:
+            return None
+        return Registration(a, b, self.ui.flip_method_radio.get_value(), self.ui.flip_dir_radio.get_value())
+
+    def on_registration_mode_changed(self, *args):
+        if self._loading:
+            return
+        self.on_suggest_marks()
+
+    def on_mark_dia_changed(self, *args):
+        if self._loading:
+            return
+        self.draw_marks()
+        self.update_export_enabled()
+
+    def on_suggest_marks(self):
+        info = self._board_info()
+        if info is None:
+            self.draw_marks()
+            self.update_export_enabled()
+            return
+        bounds, _poly = info
+        try:
+            margin = self.ui.margin_entry.get_value()
+            reg = Registration.suggest(bounds, margin, self.ui.flip_method_radio.get_value(),
+                                       self.ui.flip_dir_radio.get_value())
+        except Exception as err:
+            log.debug("ToolXTool.on_suggest_marks() --> %s" % str(err))
+            return
+        self._write_mark('a', reg.a)
+        self._write_mark('b', reg.b)
+        self.draw_marks()
+        self.update_export_enabled()
+
+    def on_mark_edited(self, which):
+        if self._loading:
+            return
+        self._apply_pin_constraint(which)
+        self.draw_marks()
+        self.update_export_enabled()
+
+    def _apply_pin_constraint(self, which):
+        """Pin mode: the flip axis comes from mark A, so B is always projected onto it,
+        whichever mark was edited."""
+        if self.ui.flip_method_radio.get_value() != 'pin':
+            return
+        a, b = self._read_mark('a'), self._read_mark('b')
+        if a is None or b is None:
+            return
+        reg = Registration(a, b, 'pin', self.ui.flip_dir_radio.get_value())
+        new_b = reg.constrain(b)
+        if abs(new_b.x - b.x) > 1e-9 or abs(new_b.y - b.y) > 1e-9:
+            self._write_mark('b', new_b)
+            self.app.inform.emit('[WARNING_NOTCL] %s' % _("Pin jig: mark B was moved onto the flip axis of mark A."))
+
+    # ------------------------------------------------------------- board info
+    def _board_info(self):
+        """(bounds_mm, board_polygon_mm) from the outline, else the top copper; None if neither."""
+        f = self.unit_factor
+        outline = self._obj_by_name(self.ui.outline_combo.currentText(), 'gerber')
+        top = self._obj_by_name(self.ui.top_copper_combo.currentText(), 'gerber')
+        key = (outline.obj_options['name'] if outline else None, top.obj_options['name'] if top else None)
+        if key in self._board_cache:
+            return self._board_cache[key]
+
+        result = None
+        try:
+            if outline is not None:
+                geom = self._outline_geometry(outline)
+                if geom is not None and not geom.is_empty:
+                    poly = outline_polygon(geom)
+                    bounds = tuple(geom.bounds)
+                    if poly is None or poly.is_empty:
+                        poly = box(*bounds)
+                    result = (bounds, poly)
+            if result is None and top is not None:
+                b = top.bounds()
+                bounds = (b[0] * f, b[1] * f, b[2] * f, b[3] * f)
+                result = (bounds, box(*bounds))
+        except Exception as err:
+            log.debug("ToolXTool._board_info() --> %s" % str(err))
+            result = None
+        self._board_cache[key] = result
+        return result
+
+    def _outline_geometry(self, obj):
+        """Outline follow geometry in millimetres as a single shapely geometry."""
+        geoms = obj.follow_geometry
+        if not isinstance(geoms, (list, tuple)):
+            geoms = [geoms]
+        flat = []
+        for g in geoms:
+            flat.extend(getattr(g, 'geoms', [g]))
+        flat = [g for g in flat if g is not None and not g.is_empty]
+        if not flat:
+            return None
+        return geom_to_mm(unary_union(flat), self.unit_factor)
+
+    def board_input_from_ui(self):
+        """BoardInput (millimetres) for the selected layers; used by the exporters."""
+        f = self.unit_factor
+        ui = self.ui
+
+        def gerber(combo):
+            return self._obj_by_name(combo.currentText(), 'gerber')
+
+        def solid(obj):
+            if obj is None:
+                return None
+            geom = obj.solid_geometry
+            if isinstance(geom, (list, tuple)):
+                geom = unary_union([g for g in geom if g is not None and not g.is_empty])
+            return geom_to_mm(geom, f)
+
+        top, bottom = gerber(ui.top_copper_combo), gerber(ui.bottom_copper_combo)
+        outline = gerber(ui.outline_combo)
+        drills = []
+        exc = self._obj_by_name(ui.drills_combo.currentText(), 'excellon')
+        if exc is not None:
+            for tool in exc.tools.values():
+                pts = [Mark(p.x * f, p.y * f) for p in tool.get('drills', [])]
+                if pts:
+                    drills.append((float(tool['tooldia']) * f, pts))
+        return BoardInput(
+            name=ui.name_entry.text().strip(),
+            top_copper=tools_to_mm(top.tools, f) if top else None,
+            bottom_copper=tools_to_mm(bottom.tools, f) if bottom else None,
+            top_legend=solid(gerber(ui.top_legend_combo)),
+            bottom_legend=solid(gerber(ui.bottom_legend_combo)),
+            outline=self._outline_geometry(outline) if outline else None,
+            drills=drills)
+
+    # --------------------------------------------------------------- validation
+    def collect_problems(self):
+        """All (severity, message) problems plus the Registration (None if marks incomplete)."""
+        problems = []
+        try:
+            settings = self.settings_from_ui()
+            problems += settings.validate()
+        except ValueError as err:
+            settings = None
+            problems.append(('error', str(err)))
+        if settings is not None and settings.mark_dia <= 0:
+            problems.append(('error', _("Mark diameter must be greater than zero.")))
+
+        if self._obj_by_name(self.ui.top_copper_combo.currentText(), 'gerber') is None:
+            problems.append(('error', _("Select the top copper layer.")))
+        if not self.ui.name_entry.text().strip():
+            problems.append(('error', _("Enter a board name.")))
+
+        reg = self.registration_from_ui()
+        if reg is None:
+            problems.append(('error', _("Set both registration marks (A and B).")))
+        else:
+            info = self._board_info()
+            if info is not None:
+                problems += reg.validate(info[1])
+        return problems, reg
+
+    def update_export_enabled(self, *args):
+        if self._loading:
+            return
+        problems, reg = self.collect_problems()
+        errors = [m for s, m in problems if s == 'error']
+        warnings = [m for s, m in problems if s != 'error']
+
+        parts = []
+        for m in errors:
+            parts.append('<span style="color:%s">&#10007; %s</span>' % (_RED, m))
+        for m in warnings:
+            parts.append('<span style="color:%s">&#9888; %s</span>' % (_AMBER, m))
+        if not errors and reg is not None:
+            kind, v = reg.flip_axis()
+            parts.append('<span style="color:%s">&#10003; %s %s = %.2f mm</span>' % (
+                _GREEN, _("Marks set - flip line"), kind, v))
+        self.ui.status_label.setText('<br>'.join(parts))
+
+        ok = not errors
+        self.ui.export_button.setEnabled(ok)
+        self.ui.export_tests_button.setEnabled(ok)
+        return ok
+
+    # ------------------------------------------------------------------ drawing
+    def draw_marks(self):
+        """Ring + cross for both marks and the flip line, on app.tool_shapes (both backends)."""
+        shapes = self.app.tool_shapes
+        if shapes is None:
+            return
+        reg = self.registration_from_ui()
+        if reg is None or not self.isVisible():
+            self._clear_marks()
+            return
+        try:
+            dia = float(self.ui.mark_dia_combo.currentText().replace(',', '.'))
+        except ValueError:
+            self._clear_marks()
+            return
+        if dia <= 0:
+            self._clear_marks()
+            return
+
+        f = self.unit_factor
+        shapes.clear(update=True)
+        tol = 0.01
+        for m in (reg.a, reg.b):
+            mm = Mark(m.x / f, m.y / f)
+            ring = mark_ring(mm, dia / f)
+            shapes.add(shape=ring, layer=0, tolerance=tol, color='#FF00FFFF', face_color='#FF00FFAF',
+                       visible=True)
+            shapes.add(shape=mark_cross(mm, dia / f), layer=0, tolerance=tol, color='#FFD700FF',
+                       visible=True)
+
+        kind, v = reg.flip_axis()
+        xs = [reg.a.x, reg.b.x]
+        ys = [reg.a.y, reg.b.y]
+        info = self._board_info()
+        if info is not None:
+            xs += [info[0][0], info[0][2]]
+            ys += [info[0][1], info[0][3]]
+        pad = max(dia, 2.0)
+        if kind == 'x':
+            line = LineString([(v / f, (min(ys) - pad) / f), (v / f, (max(ys) + pad) / f)])
+        else:
+            line = LineString([((min(xs) - pad) / f, v / f), ((max(xs) + pad) / f, v / f)])
+        shapes.add(shape=line, layer=0, tolerance=tol, color='#00B0FFFF', visible=True)
+        shapes.redraw()
+        self._drawn = True
+
+    def _clear_marks(self):
+        if self._drawn and self.app.tool_shapes is not None:
+            try:
+                self.app.tool_shapes.clear(update=True)
+            except Exception as err:
+                log.debug("ToolXTool._clear_marks() --> %s" % str(err))
+        self._drawn = False
+
+    # ------------------------------------------------------------ canvas picking
+    def on_pick_mark(self, which):
+        """Click on the canvas to set mark ``which`` ('a' or 'b')."""
+        if which not in ('a', 'b'):
+            return
+        if self._pick_connected:
+            self.on_pick_exit(cancelled=True)
+
+        self._pick_which = which
+        self.canvas = self.app.plotcanvas
+        self.app.ui.notebook.setDisabled(True)
+        self.app.call_source = "xtool_tool"
+        self._pick_connected = True
+
+        self.app.inform.emit('%s %s. %s' % (_("Click on the canvas to place mark"), which.upper(),
+                                           _("Right click to cancel.")))
+        self.mr = self.canvas.graph_event_connect('mouse_release', self.on_mouse_click_release)
+        if self.app.use_3d_engine:
+            self.canvas.graph_event_disconnect('mouse_release', self.app.on_mouse_click_release_over_plot)
+        else:
+            self.canvas.graph_event_disconnect(self.app.mr)
+
+    def on_mouse_click_release(self, event):
+        if self.app.use_3d_engine:
+            event_pos = event.pos
+            right_button = 2
+            dragging = self.app.event_is_dragging
+        else:
+            event_pos = (event.xdata, event.ydata)
+            right_button = 3
+            dragging = self.app.ui.popMenu.mouse_is_panning
+
+        if event.button == 1:
+            pos_canvas = self.canvas.translate_coords(event_pos)
+            if pos_canvas[0] is None or pos_canvas[1] is None:
+                return
+            if self.app.grid_status():
+                try:
+                    pos_canvas = self.app.geo_editor.snap(pos_canvas[0], pos_canvas[1])
+                except TypeError:
+                    return
+            f = self.unit_factor
+            which = self._pick_which
+            self.on_pick_exit()
+            self.set_mark(which, Mark(pos_canvas[0] * f, pos_canvas[1] * f))
+            self.app.inform.emit('[success] %s %s.' % (_("Mark set"), which.upper()))
+        elif event.button == right_button and dragging is False:
+            self.on_pick_exit(cancelled=True)
+
+    def set_mark(self, which, mark):
+        """Set a mark programmatically (canvas pick or tests), with the pin-mode constraint."""
+        self._write_mark(which, Mark(*mark))
+        self._apply_pin_constraint(which)
+        self.draw_marks()
+        self.update_export_enabled()
+
+    def on_pick_exit(self, cancelled=False):
+        self.app.call_source = "app"
+        self.app.ui.notebook.setDisabled(False)
+        self.disconnect_events()
+        self._pick_which = None
+        if cancelled:
+            self.app.inform.emit('[WARNING_NOTCL] %s' % _("Cancelled by user request."))
+
+    def disconnect_events(self):
+        if not self._pick_connected:
+            return
+        self._pick_connected = False
+        try:
+            self.mr = self.canvas.graph_event_connect('mouse_release', self.app.on_mouse_click_release_over_plot)
+            self.app.mr = self.mr
+            if self.app.use_3d_engine:
+                self.canvas.graph_event_disconnect('mouse_release', self.on_mouse_click_release)
+            else:
+                self.canvas.graph_event_disconnect(self.mr)
+        except Exception as err:
+            log.debug("ToolXTool.disconnect_events() --> %s" % str(err))
+
+    # --------------------------------------------------------------- misc / exit
+    def on_choose_out_dir(self):
+        start = self.ui.out_dir_entry.get_value() or self.app.options.get('global_last_folder') or ''
+        path = QtWidgets.QFileDialog.getExistingDirectory(self, _("Choose the output folder"), start)
+        if path:
+            self.ui.out_dir_entry.set_value(path)
+
+    def on_plugin_cleanup(self):
+        self._teardown()
+
+    def _teardown(self):
+        if self._pick_connected:
+            self.on_pick_exit(cancelled=True)
+        self._clear_marks()
+
+    def hideEvent(self, event):
+        # another plugin replaced us in the Plugin tab, or the tab was closed/switched
+        try:
+            self._teardown()
+        except Exception as err:
+            log.debug("ToolXTool.hideEvent() --> %s" % str(err))
+        super().hideEvent(event)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self._loading and self.registration_from_ui() is not None:
+            QtCore.QTimer.singleShot(0, self.draw_marks)
+
+    # ------------------------------------------------------------------ export
+    def on_export(self):
+        # TASK 8: implement the full xTool job export (SVGs, job.txt, drill/outline G-Code).
+        self.app.inform.emit('[WARNING_NOTCL] %s' % _("Export is not implemented yet."))
+
+    def on_export_tests(self):
+        # TASK 8: implement the test-pattern export.
+        self.app.inform.emit('[WARNING_NOTCL] %s' % _("Test pattern export is not implemented yet."))
+
+
+class XToolUI:
+
+    pluginName = _("xTool Job")
+
+    def __init__(self, layout, app):
+        self.app = app
+        self.decimals = self.app.decimals
+        self.layout = layout
+
+        self.tools_frame = QtWidgets.QFrame()
+        self.tools_frame.setContentsMargins(0, 0, 0, 0)
+        self.layout.addWidget(self.tools_frame)
+        self.tools_box = QtWidgets.QVBoxLayout()
+        self.tools_box.setContentsMargins(0, 0, 0, 0)
+        self.tools_frame.setLayout(self.tools_box)
+
+        title = FCLabel("%s" % self.pluginName, size=16, bold=True)
+        title.setToolTip(_("Export a single or double sided PCB job for the xTool laser."))
+        self.tools_box.addWidget(title)
+
+        def section(text, tip):
+            lbl = FCLabel(text, color='darkorange', bold=True)
+            lbl.setToolTip(tip)
+            self.tools_box.addWidget(lbl)
+            frame = FCFrame()
+            self.tools_box.addWidget(frame)
+            grid = GLay(v_spacing=5, h_spacing=3)
+            frame.setLayout(grid)
+            return grid
+
+        def spin(lo, hi, step, prec=4):
+            w = FCDoubleSpinner()
+            w.set_precision(prec)
+            w.set_range(lo, hi)
+            w.set_step(step)
+            return w
+
+        # ---------------------------------------------------------------- board + layers
+        grid = section(_("Layers"), _("The Gerber/Excellon objects that make up the board."))
+        row = 0
+        grid.addWidget(FCLabel('%s:' % _("Board name")), row, 0)
+        self.name_entry = FCEntry()
+        grid.addWidget(self.name_entry, row, 1)
+        row += 1
+
+        def combo_row(label, tip):
+            nonlocal row
+            lbl = FCLabel('%s:' % label)
+            lbl.setToolTip(tip)
+            combo = FCComboBox()
+            combo.setToolTip(tip)
+            grid.addWidget(lbl, row, 0)
+            grid.addWidget(combo, row, 1)
+            row += 1
+            return combo
+
+        self.top_copper_combo = combo_row(_("Top copper"), _("Required. The copper layer burned on the top side."))
+        self.bottom_copper_combo = combo_row(_("Bottom copper"),
+                                             _("Optional. When set, the job is double sided."))
+        self.top_legend_combo = combo_row(_("Top legend"), _("Optional. Silkscreen of the top side."))
+        self.bottom_legend_combo = combo_row(_("Bottom legend"), _("Optional. Silkscreen of the bottom side."))
+        self.outline_combo = combo_row(_("Outline"), _("Optional. Board outline (Edge Cuts)."))
+        self.drills_combo = combo_row(_("Drills"), _("Optional. Excellon drill file."))
+        self.refresh_button = FCButton(_("Refresh layers"))
+        self.refresh_button.setToolTip(_("Re-read the project objects into the layer lists."))
+        grid.addWidget(self.refresh_button, row, 0, 1, 2)
+
+        # ---------------------------------------------------------------- laser
+        grid = section(_("Laser (xTool)"), _("Isolation line geometry."))
+        self.line_width_entry = spin(0.001, 5.0, 0.01)
+        self.step_entry = spin(0.001, 5.0, 0.01)
+        self.gap_entry = spin(0.001, 5.0, 0.01)
+        for r, (text, w, tip) in enumerate((
+                (_("Line width"), self.line_width_entry, _("Width of one laser line [mm].")),
+                (_("Step"), self.step_entry, _("Spacing between parallel isolation lines [mm].")),
+                (_("Isolation gap"), self.gap_entry,
+                 _("Total isolation gap [mm]. Recommended 0.20 - 0.30.")))):
+            lbl = FCLabel('%s [mm]:' % text)
+            lbl.setToolTip(tip)
+            grid.addWidget(lbl, r, 0)
+            grid.addWidget(w, r, 1)
+
+        # ---------------------------------------------------------------- registration
+        grid = section(_("Registration marks"),
+                       _("Two marks that align the CNC and re-align the board after flipping it."))
+        self.flip_method_radio = RadioSet([{'label': _('Align by eye'), 'value': 'eye'},
+                                           {'label': _('Pin jig'), 'value': 'pin'}], compact=True)
+        self.flip_dir_radio = RadioSet([{'label': _('Left-Right'), 'value': 'lr'},
+                                        {'label': _('Top-Bottom'), 'value': 'tb'}], compact=True)
+        lbl = FCLabel('%s:' % _("Flip method"))
+        lbl.setToolTip(_("Align by eye: marks at opposite corners.\n"
+                         "Pin jig: both marks on the flip axis so the holes drop onto the same pins."))
+        grid.addWidget(lbl, 0, 0)
+        grid.addWidget(self.flip_method_radio, 0, 1, 1, 3)
+        lbl = FCLabel('%s:' % _("Flip direction"))
+        grid.addWidget(lbl, 1, 0)
+        grid.addWidget(self.flip_dir_radio, 1, 1, 1, 3)
+
+        self.ax_entry, self.ay_entry = FCEntry(), FCEntry()
+        self.bx_entry, self.by_entry = FCEntry(), FCEntry()
+        self.pick_a_button = FCButton(_("Pick on canvas"))
+        self.pick_b_button = FCButton(_("Pick on canvas"))
+        for r, (name, xe, ye, btn) in enumerate((('A', self.ax_entry, self.ay_entry, self.pick_a_button),
+                                                 ('B', self.bx_entry, self.by_entry, self.pick_b_button)), 2):
+            grid.addWidget(FCLabel('%s %s [mm]:' % (_("Mark"), name)), r, 0)
+            grid.addWidget(xe, r, 1)
+            grid.addWidget(ye, r, 2)
+            grid.addWidget(btn, r, 3)
+        grid.addWidget(FCLabel('X / Y'), 4, 1, 1, 2)
+
+        self.margin_entry = spin(0.0, 100.0, 0.5, 2)
+        grid.addWidget(FCLabel('%s [mm]:' % _("Margin")), 5, 0)
+        grid.addWidget(self.margin_entry, 5, 1)
+        self.mark_dia_combo = FCComboBox()
+        self.mark_dia_combo.setEditable(True)
+        self.mark_dia_combo.addItems([('%g' % d) for d in MARK_DIA_CHOICES])
+        grid.addWidget(FCLabel('%s [mm]:' % _("Mark dia")), 5, 2)
+        grid.addWidget(self.mark_dia_combo, 5, 3)
+        self.suggest_button = FCButton(_("Suggest marks"))
+        grid.addWidget(self.suggest_button, 6, 0, 1, 4)
+
+        self.status_label = QtWidgets.QLabel()
+        self.status_label.setWordWrap(True)
+        self.status_label.setTextFormat(QtCore.Qt.TextFormat.RichText)
+        self.tools_box.addWidget(self.status_label)
+
+        # ---------------------------------------------------------------- CNC
+        grid = section(_("CNC (drill + outline)"), _("Settings for the drill and outline G-Code."))
+        self.pp_combo = FCComboBox()
+        grid.addWidget(FCLabel('%s:' % _("Preprocessor")), 0, 0)
+        grid.addWidget(self.pp_combo, 0, 1, 1, 3)
+
+        self.drill_z_entry = spin(-100.0, 100.0, 0.1, 4)
+        self.drill_feed_entry = spin(1.0, 10000.0, 10.0, 1)
+        self.spindle_entry = spin(0.0, 100000.0, 100.0, 0)
+        self.outline_z_entry = spin(-100.0, 100.0, 0.1, 4)
+        self.outline_dpp_entry = spin(0.01, 10.0, 0.05, 3)
+        self.outline_feed_entry = spin(1.0, 10000.0, 10.0, 1)
+        self.outline_tooldia_entry = spin(0.05, 10.0, 0.1, 3)
+        for r, (text, w) in enumerate((
+                (_("Drill Z cut [mm]"), self.drill_z_entry),
+                (_("Drill feed [mm/min]"), self.drill_feed_entry),
+                (_("Spindle [RPM]"), self.spindle_entry),
+                (_("Outline Z score [mm]"), self.outline_z_entry),
+                (_("Outline depth/pass [mm]"), self.outline_dpp_entry),
+                (_("Outline feed [mm/min]"), self.outline_feed_entry),
+                (_("Outline tool dia [mm]"), self.outline_tooldia_entry)), 1):
+            grid.addWidget(FCLabel('%s:' % text), r, 0)
+            grid.addWidget(w, r, 1, 1, 3)
+
+        # ---------------------------------------------------------------- output
+        grid = section(_("Output"), _("Where the job files are written."))
+        self.out_dir_entry = FCEntry()
+        self.out_dir_button = FCButton('...')
+        self.out_dir_button.setMaximumWidth(40)
+        grid.addWidget(FCLabel('%s:' % _("Output folder")), 0, 0)
+        grid.addWidget(self.out_dir_entry, 0, 1)
+        grid.addWidget(self.out_dir_button, 0, 2)
+
+        self.export_button = FCButton(_("Export xTool Job"), bold=True)
+        self.export_button.setToolTip(_("Disabled until the marks and layers are valid."))
+        self.export_tests_button = FCButton(_("Export Test Patterns"))
+        self.export_tests_button.setToolTip(_("Export the laser test pattern files."))
+        self.tools_box.addWidget(self.export_button)
+        self.tools_box.addWidget(self.export_tests_button)
+
+        self.tools_box.addStretch()
+
+        self.export_button.setDisabled(True)
+        self.export_tests_button.setDisabled(True)

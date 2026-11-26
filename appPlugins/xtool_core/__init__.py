@@ -24,3 +24,11 @@ __all__ += ['BoardInput', 'JobResult', 'build_job', 'alignment_preamble', 'sanit
 from .test_patterns import build_test_patterns
 
 __all__ += ['build_test_patterns']
+
+from .adapter import NONE_LABEL, guess_layers, geom_to_mm, tools_to_mm
+
+__all__ += ['NONE_LABEL', 'guess_layers', 'geom_to_mm', 'tools_to_mm']
+
+from .job import outline_polygon
+
+__all__ += ['outline_polygon']

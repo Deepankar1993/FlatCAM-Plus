@@ -1727,6 +1727,10 @@ class App(QtCore.QObject):
         self.job_automation_tool.install(icon=QtGui.QIcon(self.resource_location + '/calculator32.png'),
                                          pos=self.ui.menu_plugins, separator=True)
 
+        self.xtool_tool = ToolXTool(self)
+        self.xtool_tool.install(icon=QtGui.QIcon(self.resource_location + '/cutpath32.png'),
+                                pos=self.ui.menu_plugins, separator=False)
+
         self.sub_tool = ToolSub(self)
         self.sub_tool.install(icon=QtGui.QIcon(self.resource_location + '/sub32.png'),
                               pos=self.ui.menu_plugins, separator=True)
@@ -1836,6 +1840,7 @@ class App(QtCore.QObject):
             self.paste_tool,
             self.calculator_tool,
             self.job_automation_tool,
+            self.xtool_tool,
             self.rules_tool,
             self.sub_tool,
             self.move_tool,

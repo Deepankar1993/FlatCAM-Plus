@@ -52,3 +52,4 @@ from appPlugins.ToolEtchCompensation import ToolEtchCompensation
 
 from appPlugins.ToolLaser import ToolLaser
 from appPlugins.ToolJobAutomation import ToolJobAutomation
+from appPlugins.ToolXTool import ToolXTool
