@@ -5,10 +5,8 @@ All geometry is in millimetres.
 from collections import namedtuple
 
 from shapely.geometry import (Point, Polygon, LinearRing, MultiPolygon, MultiLineString,
-                              LineString)
-from shapely.ops import unary_union
-
-from .settings import XToolSettings  # noqa: F401  (documented dependency)
+                              LineString, box)
+from shapely.ops import unary_union, linemerge
 
 CopperParts = namedtuple('CopperParts', ['pads', 'copper', 'n_flash_pads', 'n_region_pads'])
 
@@ -47,13 +45,14 @@ def pad_rings(parts, s):
         return MultiPolygon()
     pieces = []
     for pad in getattr(parts.pads, 'geoms', [parts.pads]):
-        ring = pad.buffer(s.gap).difference(parts.copper)
+        zone = pad.buffer(s.gap)
+        ring = zone.difference(parts.copper.intersection(box(*zone.bounds)))
         if not ring.is_empty:
             pieces.append(ring)
     out = unary_union(pieces) if pieces else MultiPolygon()
-    if out.geom_type == 'Polygon':
-        out = MultiPolygon([out])
-    return out
+    polys = [g for g in getattr(out, 'geoms', [out])
+             if g.geom_type == 'Polygon' and not g.is_empty]
+    return MultiPolygon(polys)
 
 
 def _boundary_lines(geom):
@@ -78,7 +77,11 @@ def trace_lines(parts, s):
                 ln = ln.difference(zone)
             if ln.is_empty:
                 continue
-            for g in getattr(ln, 'geoms', [ln]):
-                if g.geom_type == 'LineString' and g.length > 0:
-                    lines.append(g)
+            pieces = [g for g in getattr(ln, 'geoms', [ln])
+                      if g.geom_type == 'LineString' and g.length > 0]
+            if len(pieces) > 1:
+                merged = linemerge(pieces)
+                pieces = [g for g in getattr(merged, 'geoms', [merged])
+                          if g.geom_type == 'LineString']
+            lines.extend(pieces)
     return MultiLineString(lines)
