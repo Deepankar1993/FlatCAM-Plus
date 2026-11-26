@@ -2,7 +2,9 @@
 from .settings import (COL_PAD, COL_TRACE, COL_OUTLINE, COL_MARK_RING, COL_MARK_CROSS,
                        COL_LEGEND, COL_LABEL, MARK_DIA_CHOICES, XToolSettings)
 from .registration import Mark, Registration
+from .isolation import CopperParts, classify_copper, pad_rings, trace_lines
 
 __all__ = ['COL_PAD', 'COL_TRACE', 'COL_OUTLINE', 'COL_MARK_RING', 'COL_MARK_CROSS',
            'COL_LEGEND', 'COL_LABEL', 'MARK_DIA_CHOICES', 'XToolSettings',
-           'Mark', 'Registration']
+           'Mark', 'Registration', 'CopperParts', 'classify_copper', 'pad_rings',
+           'trace_lines']
