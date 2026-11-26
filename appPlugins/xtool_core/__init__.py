@@ -14,3 +14,9 @@ from .stroke_font import text_to_polygons
 
 __all__ += ['mark_ring', 'mark_cross', 'mark_extent', 'SvgOp', 'write_svg',
             'text_to_polygons']
+
+from .job import (BoardInput, JobResult, build_job, alignment_preamble, sanitise_name,
+                  board_bounds, job_files_for, stale_files)
+
+__all__ += ['BoardInput', 'JobResult', 'build_job', 'alignment_preamble', 'sanitise_name',
+            'board_bounds', 'job_files_for', 'stale_files']
