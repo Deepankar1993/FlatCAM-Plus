@@ -1,6 +1,7 @@
 """Plain, true-millimetre SVG writer (no transform/text/rect/style)."""
 from dataclasses import dataclass
 from typing import Any
+from xml.sax.saxutils import quoteattr
 
 
 @dataclass
@@ -61,14 +62,14 @@ def write_svg(ops, frame):
             pa = ' fill-rule="evenodd"'
         else:
             segs = [path(p.exterior.coords, True) for p in polys]
-            segs += [path(p.coords, False) for p in lines]
+            segs += [path(p.coords, p.coords[0] == p.coords[-1]) for p in lines]
             segs += [path(r.coords, True) for p in polys for r in p.interiors]
             attrs = 'fill="none" stroke="%s" stroke-width="%s"' % (op.colour, _n(op.stroke_width))
             pa = ''
         if not segs:
             continue
-        groups.append('<g id="%s" %s><path%s d="%s"/></g>'
-                      % (op.id, attrs, pa, ''.join(segs)))
+        groups.append('<g id=%s %s><path%s d="%s"/></g>'
+                      % (quoteattr(op.id), attrs, pa, ''.join(segs)))
 
     return ('<?xml version="1.0" encoding="UTF-8"?>\n'
             '<svg xmlns="http://www.w3.org/2000/svg" version="1.1" '

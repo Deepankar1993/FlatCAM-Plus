@@ -37,8 +37,6 @@ def text_to_polygons(text, height, origin):
     for i, ch in enumerate(text):
         for stroke in _G.get(ch, []):
             pts = [(ox + (i * _ADVANCE + x) * s, oy + y * s) for x, y in stroke]
-            if pts[0] == pts[-1] and len(pts) == 2:
-                pts[-1] = (pts[-1][0] + 1e-6, pts[-1][1])
             shapes.append(LineString(pts).buffer(r, 8))
     u = unary_union(shapes) if shapes else MultiPolygon()
     if u.geom_type == 'Polygon':

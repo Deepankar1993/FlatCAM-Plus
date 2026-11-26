@@ -78,7 +78,19 @@ def test_empty_ops_skipped_and_ids_emitted():
 
 def test_text_glyph_coverage():
     for ch in '0123456789.WGSDmx-:/ ':
-        text_to_polygons(ch, 2.0, (0, 0))
+        a = text_to_polygons(ch, 2.0, (0, 0)).area
+        assert (a == 0) if ch == ' ' else (a > 0), ch
+
+
+def test_closed_outline_ends_in_z_and_ids_escaped():
+    svg = write_svg([SvgOp('op-outline', COL_OUTLINE, box(0, 0, 10, 10).exterior, 'stroke', 0.05),
+                     SvgOp('a"<b', COL_TRACE, LineString([(0, 0), (1, 1)]), 'stroke', 0.05)],
+                    (0, 0, 10, 10))
+    root = ET.fromstring(svg)
+    gs = list(root)
+    assert gs[0][0].get('d').endswith('Z')
+    assert not gs[1][0].get('d').endswith('Z')
+    assert gs[1].get('id') == 'a"<b'
 
 
 def _run_all():
