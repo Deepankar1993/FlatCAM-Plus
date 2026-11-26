@@ -15,6 +15,7 @@ MODULES = [
     "test_presets",
     "test_step_schema",
     "test_integration_parity",
+    "test_xtool_registration",
 ]
 
 
