@@ -151,6 +151,41 @@ def test_stats_per_side_counts_and_bounds():
     assert 'bottom' not in build_job(INPUT_TOP_ONLY, XToolSettings(), REG, 'v').stats
 
 
+def test_empty_copper_with_outline_rejected():
+    with pytest_raises(ValueError):
+        build_job(_inp(top_copper={}), XToolSettings(), REG, 'v')
+
+
+def test_bottom_legend_single_sided_documents_bottom_marks():
+    r = build_job(_inp(bottom_legend=LEGEND), XToolSettings(), REG, 'v')
+    assert 'demo_bottom_legend.svg' in r.files and 'demo_bottom_laser.svg' not in r.files
+    t = r.files['demo_job.txt']
+    assert 'Bottom legend file' in t and 'mirrored board (73.0000, -3.0000)' in t
+    assert 'Laser bottom' not in t
+
+
+def test_bottom_table_column_label():
+    t = build_job(INPUT_DOUBLE, XToolSettings(), REG, 'v').files['demo_job.txt']
+    assert 'mirrored board (73.0000, -3.0000)' in t
+
+
+def test_bottom_marks_all_modes():
+    cases = [('eye', 'lr', (-3, -3), (73, 53)), ('eye', 'tb', (-3, -3), (73, 53)),
+             ('pin', 'lr', (35, -3), (35, 53)), ('pin', 'tb', (-3, 25), (73, 25))]
+    for method, d, a, b in cases:
+        reg = Registration(a, b, method, d)
+        r = build_job(INPUT_DOUBLE, XToolSettings(), reg, 'v')
+        for m in (a, b):
+            if d == 'lr':
+                v = a[0] if method == 'pin' else (a[0] + b[0]) / 2.0
+                exp = (2 * v - m[0], m[1])
+            else:
+                v = a[1] if method == 'pin' else (a[1] + b[1]) / 2.0
+                exp = (m[0], 2 * v - m[1])
+            assert svg_has_mark_at(r.files['demo_bottom_laser.svg'], exp,
+                                   r.stats['bottom_frame']), (method, d, m)
+
+
 def _run_all():
     fns = [v for k, v in sorted(globals().items())
            if k.startswith("test_") and callable(v)]

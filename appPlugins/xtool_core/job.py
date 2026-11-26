@@ -149,19 +149,19 @@ def _fmt(v):
 
 
 def _marks_table(reg, frame, label, mirror_pt=None):
+    board_col = 'mirrored board' if mirror_pt else 'board'
     lines = ['%s (SVG frame %s,%s .. %s,%s):' % (label, _fmt(frame[0]), _fmt(frame[1]),
                                                  _fmt(frame[2]), _fmt(frame[3]))]
     for name, m in (('A', reg.a), ('B', reg.b)):
         p = mirror_pt(m) if mirror_pt else m
-        lines.append('  Mark %s: board (%s, %s)  G-code (%s, %s)  SVG (%s, %s)' % (
-            name, _fmt(p.x), _fmt(p.y),
+        lines.append('  Mark %s: %s (%s, %s)  G-code (%s, %s)  SVG (%s, %s)' % (
+            name, board_col, _fmt(p.x), _fmt(p.y),
             _fmt(m.x - reg.a.x), _fmt(m.y - reg.a.y),
             _fmt(p.x - frame[0]), _fmt(frame[3] - p.y)))
     return lines
 
 
-def _notes(board, s, reg, version, top_frame, bottom_frame, stats, has_legend):
-    double = bottom_frame is not None
+def _notes(board, s, reg, version, top_frame, bottom_frame, double, stats, has_legend):
     axis, val = reg.flip_axis()
     out = ['xTool job: %s' % board,
            'Date: %s' % datetime.date.today().isoformat(),
@@ -173,9 +173,10 @@ def _notes(board, s, reg, version, top_frame, bottom_frame, stats, has_legend):
            'REGISTRATION MARKS (diameter %g mm)' % s.mark_dia]
     out += _marks_table(reg, top_frame, 'Top files')
     out.append('G-code is zeroed on mark A; jog to Mark B to confirm rotation.')
-    if double:
-        out += _marks_table(reg, bottom_frame, 'Bottom files (mirrored positions)',
-                            reg.mirror_point)
+    if bottom_frame is not None:
+        label = ('Bottom files (mirrored positions)' if double else
+                 'Bottom legend file (mirrored positions)')
+        out += _marks_table(reg, bottom_frame, label, reg.mirror_point)
     out += ['', 'LASER SETTINGS',
             'Line width: %g mm  Step: %g mm  Gap: %g mm' % (s.line_width, s.step, s.gap),
             'Isolation: %d trace lines per trace edge' % s.n_trace_lines(), '',
@@ -237,6 +238,10 @@ def build_job(inp, s, reg, version):
     bounds = board_bounds(inp)                      # raises ValueError('empty board')
     if inp.top_copper is None:
         raise ValueError('top copper required')
+    if _copper_geom(inp.top_copper) is None or _copper_geom(inp.top_copper).is_empty:
+        raise ValueError('top copper is empty')
+    if inp.bottom_copper is not None and not _nonempty(_copper_geom(inp.bottom_copper)):
+        raise ValueError('bottom copper is empty')
     board = sanitise_name(inp.name)
     warnings = []
 
@@ -300,6 +305,6 @@ def build_job(inp, s, reg, version):
         files['%s_%s' % (board, SUFFIX_BOTTOM_LEGEND)] = write_svg(lops, bottom_frame)
 
     files['%s_%s' % (board, SUFFIX_JOB)] = _notes(
-        board, s, reg, version, top_frame, bottom_frame if double else None, stats,
+        board, s, reg, version, top_frame, bottom_frame, double, stats,
         has_top_legend or has_bottom_legend)
     return JobResult(files, warnings, stats)
