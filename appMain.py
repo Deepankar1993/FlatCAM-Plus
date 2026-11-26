@@ -1037,6 +1037,7 @@ class App(QtCore.QObject):
         self.panelize_tool = None
         self.film_tool = None
         self.laser_tool = None
+        self.xtool_tool = None
         self.paste_tool = None
         self.calculator_tool = None
         self.job_automation_tool = None

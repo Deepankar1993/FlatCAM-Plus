@@ -8,7 +8,8 @@ sys.path.insert(0, os.path.join(_ROOT, "appPlugins"))
 
 from shapely.geometry import Point, box
 
-from xtool_core.adapter import guess_layers, geom_to_mm, tools_to_mm
+from xtool_core.adapter import guess_layers, geom_to_mm, tools_to_mm, mark_draw_shapes
+from xtool_core import Mark
 
 
 def test_guess_kicad_names():
@@ -45,6 +46,20 @@ def test_tools_to_mm():
     assert (el['follow'].x, el['follow'].y) == (12.7, 12.7)
     assert tools[1]['geometry'][0]['solid'].bounds == (0, 0, 1, 1)   # input untouched
     assert tools_to_mm(tools, 1.0) is tools
+
+
+def test_mark_draw_shapes_units():
+    ring, segs = mark_draw_shapes(Mark(10.0, 20.0), 3.175, 1.0)
+    assert abs(ring.bounds[2] - ring.bounds[0] - 4.175) < 1e-2
+    assert all(s.geom_type == 'LineString' for s in segs) and len(segs) >= 2
+    # inch project: app units are inches, so sizes shrink by 25.4 and the centre is untouched
+    ring_i, segs_i = mark_draw_shapes(Mark(25.4, 50.8), 3.175, 25.4)
+    assert abs((ring_i.bounds[2] - ring_i.bounds[0]) - 4.175 / 25.4) < 1e-3
+    cx = (ring_i.bounds[0] + ring_i.bounds[2]) / 2
+    assert abs(cx - 1.0) < 1e-3     # (25.4 mm / 25.4) -- scaled about origin => mark x in inches
+    ext = max(max(s.bounds[2] for s in segs_i) - min(s.bounds[0] for s in segs_i),
+              max(s.bounds[3] for s in segs_i) - min(s.bounds[1] for s in segs_i))
+    assert abs(ext - 9.175 / 25.4) < 1e-2
 
 
 def _run_all():

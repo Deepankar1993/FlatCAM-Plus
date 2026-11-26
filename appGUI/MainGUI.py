@@ -5979,6 +5979,15 @@ class MainGUI(QtWidgets.QMainWindow):
                 # Jump to coords
                 if key == QtCore.Qt.Key.Key_J:
                     self.app.on_jump_to()
+        elif self.app.call_source == 'xtool_tool':
+            if modifiers == QtCore.Qt.KeyboardModifier.ControlModifier | QtCore.Qt.KeyboardModifier.AltModifier:
+                if key == QtCore.Qt.Key.Key_X:
+                    self.app.abort_all_tasks()
+                    return
+            elif modifiers == QtCore.Qt.KeyboardModifier.NoModifier:
+                # Escape = cancel the mark pick
+                if key == QtCore.Qt.Key.Key_Escape or key == 'Escape':
+                    self.app.xtool_tool.on_pick_exit(cancelled=True)
         elif self.app.call_source == 'geometry':
             # used for Exclusion Areas
             if modifiers == QtCore.Qt.KeyboardModifier.ControlModifier:

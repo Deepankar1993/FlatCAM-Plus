@@ -16,7 +16,8 @@ from appGUI.GUIElements import (VerticalScrollArea, FCLabel, FCButton, FCFrame, 
                                 FCComboBox, FCDoubleSpinner, RadioSet)
 from appPlugins.xtool_core import (XToolSettings, Registration, Mark, MARK_DIA_CHOICES,
                                    BoardInput, mark_ring, mark_cross, guess_layers,
-                                   geom_to_mm, tools_to_mm, outline_polygon, NONE_LABEL)
+                                   geom_to_mm, tools_to_mm, outline_polygon, NONE_LABEL,
+                                   mark_draw_shapes)
 
 import logging
 import gettext
@@ -319,6 +320,8 @@ class ToolXTool(AppTool):
                                        self.ui.flip_dir_radio.get_value())
         except Exception as err:
             log.debug("ToolXTool.on_suggest_marks() --> %s" % str(err))
+            self.draw_marks()
+            self.update_export_enabled()
             return
         self._write_mark('a', reg.a)
         self._write_mark('b', reg.b)
@@ -475,6 +478,12 @@ class ToolXTool(AppTool):
 
     # ------------------------------------------------------------------ drawing
     def draw_marks(self):
+        try:
+            self._draw_marks()
+        except Exception as err:
+            log.error("ToolXTool.draw_marks() --> %s" % str(err))
+
+    def _draw_marks(self):
         """Ring + cross for both marks and the flip line, on app.tool_shapes (both backends)."""
         shapes = self.app.tool_shapes
         if shapes is None:
@@ -496,12 +505,11 @@ class ToolXTool(AppTool):
         shapes.clear(update=True)
         tol = 0.01
         for m in (reg.a, reg.b):
-            mm = Mark(m.x / f, m.y / f)
-            ring = mark_ring(mm, dia / f)
+            ring, segs = mark_draw_shapes(m, dia, f)
             shapes.add(shape=ring, layer=0, tolerance=tol, color='#FF00FFFF', face_color='#FF00FFAF',
                        visible=True)
-            shapes.add(shape=mark_cross(mm, dia / f), layer=0, tolerance=tol, color='#FFD700FF',
-                       visible=True)
+            for seg in segs:
+                shapes.add(shape=seg, layer=0, tolerance=tol, color='#FFD700FF', visible=True)
 
         kind, v = reg.flip_axis()
         xs = [reg.a.x, reg.b.x]
@@ -596,8 +604,8 @@ class ToolXTool(AppTool):
             return
         self._pick_connected = False
         try:
-            self.mr = self.canvas.graph_event_connect('mouse_release', self.app.on_mouse_click_release_over_plot)
-            self.app.mr = self.mr
+            self.app.mr = self.canvas.graph_event_connect('mouse_release',
+                                                          self.app.on_mouse_click_release_over_plot)
             if self.app.use_3d_engine:
                 self.canvas.graph_event_disconnect('mouse_release', self.on_mouse_click_release)
             else:

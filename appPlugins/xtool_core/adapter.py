@@ -4,6 +4,8 @@ import re
 
 from shapely.affinity import scale
 
+from .marks import mark_cross, mark_ring
+
 NONE_LABEL = '(none)'
 
 # role -> list of case-insensitive regexes, tried in order (KiCad names first, then
@@ -58,3 +60,12 @@ def tools_to_mm(tools, factor):
             new_ap['geometry'].append(new_el)
         out[key] = new_ap
     return out
+
+
+def mark_draw_shapes(mark, dia_mm, factor):
+    """(ring, [cross segments]) for canvas drawing, built in mm then scaled to app units
+    (``factor`` = mm per app unit). Segments are separate LineStrings because the legacy
+    matplotlib collection cannot iterate Shapely 2 multi-geometries."""
+    ring = geom_to_mm(mark_ring(mark, dia_mm), 1.0 / factor)
+    cross = geom_to_mm(mark_cross(mark, dia_mm), 1.0 / factor)
+    return ring, list(getattr(cross, 'geoms', [cross]))
