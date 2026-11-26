@@ -6,6 +6,7 @@
 
 import os
 import re
+from contextlib import contextmanager
 
 from PyQt6 import QtWidgets, QtGui, QtCore
 from shapely.geometry import LineString, Point, box
@@ -17,7 +18,13 @@ from appGUI.GUIElements import (VerticalScrollArea, FCLabel, FCButton, FCFrame, 
 from appPlugins.xtool_core import (XToolSettings, Registration, Mark, MARK_DIA_CHOICES,
                                    BoardInput, mark_ring, mark_cross, guess_layers,
                                    geom_to_mm, tools_to_mm, outline_polygon, NONE_LABEL,
-                                   mark_draw_shapes)
+                                   mark_draw_shapes, build_job, job_files_for, stale_files,
+                                   sanitise_name, build_test_patterns)
+# Pure (Qt-free) export helpers live in the core so headless tests can import them.
+from appPlugins.xtool_core.cnc import (to_mm_factor, scale_tools_dict, marks_excellon_tools,  # noqa: F401
+                                       pp_pause_kind, pause_preamble, outline_cut_path)
+from appPlugins.xtool_core.job import SUFFIX_OUTLINE, SUFFIX_MARKS_DRILL, SUFFIX_DRILL, SUFFIX_DRILL_DRL
+from appAutomation.job_runner import is_failure_result
 
 import logging
 import gettext
@@ -38,7 +45,14 @@ _AMBER = '#e69500'
 _GREEN = '#1e8e3e'
 
 
+TMP_PREFIX = '_xtool_tmp_'
+TESTS_FOLDER = 'xtool_tests'
+
+
 class ToolXTool(AppTool):
+    # (job, folder, files result) -> CNC phase on the GUI thread (Tcl needs the GUI thread)
+    cnc_phase_sig = QtCore.pyqtSignal(object, object, object)
+
     plugin_tooltip = _("Exports a double-sided PCB job for the xTool laser: isolation, legend and test-pattern SVGs "
                        "plus drill/outline G-Code, all sharing two registration marks.")
 
@@ -144,6 +158,7 @@ class ToolXTool(AppTool):
         ui.refresh_button.clicked.connect(self.refresh_layer_combos)
         ui.export_button.clicked.connect(self.on_export)
         ui.export_tests_button.clicked.connect(self.on_export_tests)
+        self.cnc_phase_sig.connect(self._on_cnc_phase)
 
     # ------------------------------------------------------------- UI loading
     def set_tool_ui(self):
@@ -642,13 +657,301 @@ class ToolXTool(AppTool):
             QtCore.QTimer.singleShot(0, self.draw_marks)
 
     # ------------------------------------------------------------------ export
+    def _out_root(self):
+        out = str(self.ui.out_dir_entry.get_value() or '').strip()
+        if not out:
+            raise ValueError(_("Choose an output folder."))
+        return out
+
+    def collect_export_job(self):
+        """Read everything the export needs from the UI into plain data (GUI thread only).
+        Raises ValueError with a user message on blocking problems."""
+        problems, reg = self.collect_problems()
+        errors = [m for sev, m in problems if sev == 'error']
+        if errors:
+            raise ValueError(errors[0])
+        ui = self.ui
+        f = to_mm_factor(self.app.app_units)
+        return {
+            'input': self.board_input_from_ui(),
+            'settings': self.settings_from_ui(),
+            'reg': reg,
+            'version': str(self.app.version),
+            'out_root': self._out_root(),
+            'warnings': [m for sev, m in problems if sev != 'error'],
+            'pp': ui.pp_combo.get_value(),
+            'drill_z': ui.drill_z_entry.get_value(),
+            'drill_feed': ui.drill_feed_entry.get_value(),
+            'spindle': int(ui.spindle_entry.get_value()),
+            'outline_z': ui.outline_z_entry.get_value(),
+            'outline_dpp': ui.outline_dpp_entry.get_value(),
+            'outline_feed': ui.outline_feed_entry.get_value(),
+            'outline_tooldia': ui.outline_tooldia_entry.get_value(),
+            'safe_z': float(self.app.options['tools_xtool_safe_z']),
+            # FlatCAM's drilling options are in app units; the CNC files are in mm
+            'toolchange_z': float(self.app.options['tools_drill_toolchangez']) * f,
+            'has_drills': self._obj_by_name(ui.drills_combo.currentText(), 'excellon') is not None,
+        }
+
     def on_export(self):
-        # TASK 8: implement the full xTool job export (SVGs, job.txt, drill/outline G-Code).
-        self.app.inform.emit('[WARNING_NOTCL] %s' % _("Export is not implemented yet."))
+        try:
+            job = self.collect_export_job()
+        except ValueError as err:
+            self.app.inform.emit('[ERROR_NOTCL] %s' % str(err))
+            return
+        self.app.inform.emit(_("Exporting the xTool job ..."))
+        self.app.worker_task.emit({'fcn': self._export_worker, 'params': [job]})
+
+    def _export_worker(self, job):
+        """Worker thread: SVGs + job.txt (pure geometry and file IO), then hand the CNC part
+        back to the GUI thread through a queued signal (the Tcl interpreter and the object
+        collection must only be used from the GUI thread)."""
+        with self.app.proc_container.new('%s ...' % _("Exporting")):
+            try:
+                folder, result = self._export_files(job)
+            except Exception as err:
+                log.error("ToolXTool._export_worker() --> %s" % str(err))
+                self.app.inform.emit('[ERROR_NOTCL] %s: %s' % (_("xTool export failed"), str(err)))
+                return
+        self.cnc_phase_sig.emit(job, folder, result)
+
+    def _on_cnc_phase(self, job, folder, result):
+        self._finish_export(job, folder, result)
+
+    def _export_sync(self, job=None):
+        """The whole export on the calling (GUI) thread. Returns a summary dict, or None."""
+        try:
+            if job is None:
+                job = self.collect_export_job()
+            folder, result = self._export_files(job)
+        except Exception as err:
+            self.app.inform.emit('[ERROR_NOTCL] %s: %s' % (_("xTool export failed"), str(err)))
+            return None
+        return self._finish_export(job, folder, result)
+
+    def _finish_export(self, job, folder, result):
+        cnc_warnings, written = self._export_cnc(job, folder)
+        warnings = []
+        for w in list(job['warnings']) + list(result.warnings) + cnc_warnings:
+            if w not in warnings:
+                warnings.append(w)
+        if warnings:
+            self.app.inform.emit('[WARNING] %s: %s  |  %s' % (_("xTool job exported to"), folder,
+                                                               '  |  '.join(warnings)))
+        else:
+            self.app.inform.emit('[success] %s: %s' % (_("xTool job exported to"), folder))
+        return {'folder': folder, 'files': sorted(list(result.files) + written), 'warnings': warnings}
+
+    @staticmethod
+    def _expected_files(job, board):
+        inp = job['input']
+
+        def has(g):
+            return g is not None and not g.is_empty
+
+        expected = job_files_for(board, inp.bottom_copper is not None, has(inp.top_legend),
+                                 has(inp.bottom_legend))
+        if not has(inp.outline):
+            expected.discard('%s_%s' % (board, SUFFIX_OUTLINE))
+        return expected
+
+    def _export_files(self, job):
+        """Build the SVGs/notes and write them to <out>/<board>/. Thread-safe (no Qt).
+        Returns (folder, JobResult); raises ValueError / OSError."""
+        inp = job['input']
+        result = build_job(inp, job['settings'], job['reg'], job['version'])
+        board = sanitise_name(inp.name)
+        folder = os.path.join(job['out_root'], board)
+        os.makedirs(folder, exist_ok=True)
+        for old in stale_files(os.listdir(folder), board, self._expected_files(job, board)):
+            try:
+                os.remove(os.path.join(folder, old))
+            except OSError as err:
+                log.warning("ToolXTool._export_files() could not remove %s: %s" % (old, str(err)))
+        for name, text in result.files.items():
+            with open(os.path.join(folder, name), 'w', encoding='utf-8', newline='\n') as fh:
+                fh.write(text)
+        return folder, result
+
+    # ------------------------------------------------------------- CNC export
+    @contextmanager
+    def _mm_units(self):
+        """The CNC files are always millimetres. In an inch project the app is switched to MM
+        for the (synchronous, GUI-thread) CNC generation, so the mm temp objects are not
+        converted and the preprocessors emit G21; restored afterwards."""
+        app = self.app
+        if str(app.app_units).upper() == 'MM':
+            yield
+            return
+        opts = getattr(app.options, 'options', app.options)
+        prev_opt = opts['units']
+        prev_app = app.app_units
+        prev_io = getattr(app.f_handlers, 'app_units', None)
+        dict.__setitem__(opts, 'units', 'MM')      # bypass the change callback
+        app.app_units = 'MM'
+        app.f_handlers.app_units = 'MM'
+        try:
+            yield
+        finally:
+            dict.__setitem__(opts, 'units', prev_opt)
+            app.app_units = prev_app
+            if prev_io is not None:
+                app.f_handlers.app_units = prev_io
+
+    def _delete_temp(self, names):
+        for name in names:
+            try:
+                if self.app.collection.get_by_name(name) is not None:
+                    self.app.collection.delete_by_name(name, select_project=False)
+            except Exception as err:
+                log.debug("ToolXTool._delete_temp() %s --> %s" % (name, str(err)))
+
+    def _tcl(self, cmd):
+        res = self.app.shell.tcl.eval(cmd)
+        if is_failure_result(res):
+            raise RuntimeError('%s -> %s' % (cmd.split(' ')[0], res))
+        return res
+
+    def _new_excellon(self, name, tools):
+        def init(exc_obj, app_obj):
+            exc_obj.units = 'MM'
+            exc_obj.tools = tools
+            exc_obj.create_geometry()
+
+        ret = self.app.app_obj.new_object('excellon', name, init, plot=False, autoselected=False)
+        if ret == 'fail' or self.app.collection.get_by_name(name) is None:
+            raise RuntimeError(_("Could not create the temporary Excellon object."))
+        return ret
+
+    def _new_geometry(self, name, lines, tooldia):
+        def init(geo_obj, app_obj):
+            geo_obj.units = 'MM'
+            geo_obj.multigeo = False
+            geo_obj.solid_geometry = list(lines)
+            geo_obj.obj_options['tools_mill_tooldia'] = tooldia
+
+        ret = self.app.app_obj.new_object('geometry', name, init, plot=False, autoselected=False)
+        if ret == 'fail' or self.app.collection.get_by_name(name) is None:
+            raise RuntimeError(_("Could not create the temporary Geometry object."))
+        return ret
+
+    def _write_gcode(self, cnc_name, path, preamble):
+        cnc = self.app.collection.get_by_name(cnc_name)
+        if cnc is None:
+            raise RuntimeError('%s: %s' % (_("No CNC job was generated"), cnc_name))
+        if cnc.export_gcode(path, preamble=preamble, to_file=True) == 'fail' or not os.path.isfile(path):
+            raise RuntimeError('%s: %s' % (_("Could not write"), path))
+
+    def _write_drl(self, exc_obj, name, path):
+        """Excellon copy through the app's exporter, always metric like the G-Code."""
+        opts = getattr(self.app.options, 'options', self.app.options)
+        prev_units = opts['excellon_exp_units']
+        dict.__setitem__(opts, 'excellon_exp_units', 'METRIC')     # bypass the change callback
+        try:
+            text = self.app.f_handlers.export_excellon(obj_name=name, filename=None, local_use=exc_obj,
+                                                       use_thread=False)
+        finally:
+            dict.__setitem__(opts, 'excellon_exp_units', prev_units)
+        if not text or text == 'fail':
+            raise RuntimeError('%s: %s' % (_("Could not write"), path))
+        # the exporter writes tool diameters with 2 decimals (3.175 -> 3.17): restore the precision
+        dias = {str(k): float(t['tooldia']) for k, t in exc_obj.tools.items()}
+
+        def fix(m):
+            d = dias.get(m.group(1))
+            return m.group(0) if d is None else 'T%sF00S00C%.4f' % (m.group(1), d)
+
+        text = re.sub(r'^T(\d+)F00S00C[0-9.]+$', fix, text, flags=re.MULTILINE)
+        with open(path, 'w', encoding='utf-8', newline='\n') as fh:
+            fh.write(text)
+
+    def _export_cnc(self, job, folder):
+        """Drill + outline G-Code and the Excellon copy, through FlatCAM's own objects and Tcl
+        commands. GUI thread only. Returns (warnings, written file names)."""
+        warnings, written = [], []
+        inp, reg, s = job['input'], job['reg'], job['settings']
+        board = sanitise_name(inp.name)
+        pp = job['pp']
+        kind = pp_pause_kind(pp)
+        if kind == 'warn':
+            warnings.append(_("Preprocessor '%s' may not pause on M0: check that the alignment stops "
+                              "work on your machine.") % pp)
+        elif kind == 'dwell':
+            warnings.append(_("Preprocessor '%s' has no M0: the alignment stops are long dwells.") % pp)
+        preamble = pause_preamble(reg, job['safe_z'], pp)
+        offset = (-reg.a.x, -reg.a.y)
+
+        def out(sfx):
+            return os.path.join(folder, '%s_%s' % (board, sfx))
+
+        tmp = TMP_PREFIX + board
+        names = {k: '%s_%s' % (tmp, k) for k in ('marks_exc', 'marks_cnc', 'drill_exc', 'drill_cnc',
+                                                  'outline_geo', 'outline_cnc')}
+        was_dirty = self.app.should_we_save
+        self._delete_temp(names.values())       # leftovers of an aborted run
+        if not job['has_drills']:
+            warnings.append(_("No drill file selected: the drill files contain only the marks."))
+
+        drill_opts = ('-drillz %.4f -travelz %.4f -feedrate_z %.4f -spindlespeed %d -toolchangez %.4f '
+                      '-toolchangexy 0,0 -startz %.4f -endz %.4f -endxy 0,0 -pp %s' % (
+                          job['drill_z'], job['safe_z'], job['drill_feed'], job['spindle'],
+                          job['toolchange_z'], job['safe_z'], job['safe_z'], pp))
+        try:
+            with self._mm_units():
+                # marks only (drilled before etching)
+                self._new_excellon(names['marks_exc'], marks_excellon_tools(
+                    reg, s.mark_dia, inp.drills, offset, marks_only=True))
+                self._tcl('drillcncjob %s %s -outname %s' % (names['marks_exc'], drill_opts,
+                                                             names['marks_cnc']))
+                self._write_gcode(names['marks_cnc'], out(SUFFIX_MARKS_DRILL), preamble)
+                written.append(os.path.basename(out(SUFFIX_MARKS_DRILL)))
+
+                # marks + board drills, plus the Excellon copy
+                exc = self._new_excellon(names['drill_exc'], marks_excellon_tools(
+                    reg, s.mark_dia, inp.drills, offset))
+                self._tcl('drillcncjob %s %s -outname %s' % (names['drill_exc'], drill_opts,
+                                                             names['drill_cnc']))
+                self._write_gcode(names['drill_cnc'], out(SUFFIX_DRILL), preamble)
+                written.append(os.path.basename(out(SUFFIX_DRILL)))
+                self._write_drl(exc, names['drill_exc'], out(SUFFIX_DRILL_DRL))
+                written.append(os.path.basename(out(SUFFIX_DRILL_DRL)))
+
+                # outline score
+                lines, warn = outline_cut_path(inp.outline, job['outline_tooldia'], offset)
+                if warn:
+                    warnings.append(warn)
+                if not lines:
+                    warnings.append(_("No outline selected: the outline G-Code was not written."))
+                else:
+                    self._new_geometry(names['outline_geo'], lines, job['outline_tooldia'])
+                    self._tcl('cncjob %s -dia %.4f -z_cut %.4f -dpp %.4f -feedrate %.4f -z_move %.4f '
+                              '-spindlespeed %d -startz %.4f -endz %.4f -endxy 0,0 -pp %s -outname %s' % (
+                                  names['outline_geo'], job['outline_tooldia'], job['outline_z'],
+                                  job['outline_dpp'], job['outline_feed'], job['safe_z'], job['spindle'],
+                                  job['safe_z'], job['safe_z'], pp, names['outline_cnc']))
+                    self._write_gcode(names['outline_cnc'], out(SUFFIX_OUTLINE), preamble)
+                    written.append(os.path.basename(out(SUFFIX_OUTLINE)))
+        except Exception as err:
+            log.error("ToolXTool._export_cnc() --> %s" % str(err))
+            warnings.append('%s: %s' % (_("CNC export failed"), str(err)))
+        finally:
+            self._delete_temp(names.values())
+            self.app.should_we_save = was_dirty   # temp objects do not dirty the project
+        return warnings, written
 
     def on_export_tests(self):
-        # TASK 8: implement the test-pattern export.
-        self.app.inform.emit('[WARNING_NOTCL] %s' % _("Test pattern export is not implemented yet."))
+        try:
+            settings = self.settings_from_ui()
+            folder = os.path.join(self._out_root(), TESTS_FOLDER)
+            os.makedirs(folder, exist_ok=True)
+            for name, text in build_test_patterns(settings).items():
+                with open(os.path.join(folder, name), 'w', encoding='utf-8', newline='\n') as fh:
+                    fh.write(text)
+        except (ValueError, OSError) as err:
+            self.app.inform.emit('[ERROR_NOTCL] %s: %s' % (_("Test pattern export failed"), str(err)))
+            return None
+        self.app.inform.emit('[success] %s: %s' % (_("Test patterns exported to"), folder))
+        return folder
 
 
 class XToolUI:

@@ -22,6 +22,7 @@ MODULES = [
     "test_xtool_patterns",
     "test_xtool_defaults",
     "test_xtool_adapter",
+    "test_xtool_export_helpers",
 ]
 
 

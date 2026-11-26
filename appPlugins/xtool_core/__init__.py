@@ -32,3 +32,9 @@ __all__ += ['mark_draw_shapes', 'NONE_LABEL', 'guess_layers', 'geom_to_mm', 'too
 from .job import outline_polygon
 
 __all__ += ['outline_polygon']
+
+from .cnc import (to_mm_factor, scale_tools_dict, marks_excellon_tools, pp_pause_kind,
+                  pause_preamble, outline_cut_path)
+
+__all__ += ['to_mm_factor', 'scale_tools_dict', 'marks_excellon_tools', 'pp_pause_kind',
+            'pause_preamble', 'outline_cut_path']
