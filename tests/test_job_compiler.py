@@ -44,6 +44,34 @@ def test_brace_in_path_is_rejected_not_corrupted():
     raise AssertionError("expected CompileError for a path containing braces")
 
 
+def _rejects(step):
+    try:
+        jc.compile_step(step)
+    except jc.CompileError:
+        return True
+    return False
+
+
+def test_tcl_command_in_numeric_param_is_rejected():
+    # a hand-edited .FlatJob could put Tcl in a bare (unquoted) numeric flag
+    for bad in ("1; exec calc", "[exec calc]", "$x", "1 2"):
+        step = jm.Step(jm.CNCJOB, {"name": "iso", "z_cut": bad, "outname": "c"})
+        assert _rejects(step), bad
+
+
+def test_backslash_or_newline_in_braced_value_is_rejected():
+    # a trailing backslash would escape the closing brace; a newline splits the line
+    for bad in ("iso\\", "iso\nexec calc"):
+        step = jm.Step(jm.CNCJOB, {"name": "iso", "z_cut": -0.05, "outname": bad})
+        assert _rejects(step), repr(bad)
+
+
+def test_plain_string_bare_values_still_compile():
+    step = jm.Step(jm.ISOLATE, {"name": "top", "dia": 0.1, "iso_type": "full", "combine": True})
+    line = jc.invocation_to_line(jc.compile_step(step))
+    assert "-iso_type full" in line and "-combine True" in line
+
+
 def test_coordinate_pair_has_no_spaces():
     step = jm.Step(jm.CNCJOB,
                    {"name": "iso", "z_cut": -0.05, "toolchangexy": "0, 0",

@@ -24,6 +24,8 @@ The flag tables below were transcribed from the actual ``tclCommands/*`` option
 dictionaries, not from memory.
 """
 
+import re
+
 from appAutomation import job_model as jm
 
 
@@ -48,6 +50,12 @@ def tcl_brace(value):
         raise CompileError(
             "Value contains a brace character which cannot be safely quoted "
             "for Tcl: %r" % (s,))
+    # A backslash can escape the closing brace (or join lines) and a line break
+    # would split the one-line command, so neither may appear inside a token.
+    if "\\" in s or "\n" in s or "\r" in s:
+        raise CompileError(
+            "Value contains a backslash or line break which cannot be safely "
+            "quoted for Tcl: %r" % (s,))
     # Always brace - deterministic output and safe for empty strings too.
     return "{%s}" % s
 
@@ -58,6 +66,9 @@ def tcl_path(value):
     s = "" if value is None else str(value)
     s = s.replace("\\", "/")
     return tcl_brace(s)
+
+
+_BARE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.+-]+$")
 
 
 def _fmt(value):
@@ -71,7 +82,12 @@ def _fmt(value):
         return "%g" % value
     if isinstance(value, int):
         return str(value)
-    return str(value)
+    # Bare tokens get no quoting at all, so a string (e.g. from a hand-edited
+    # .FlatJob file) must be a plain number/identifier - never ';', '[', '$' ...
+    s = str(value)
+    if not _BARE_TOKEN_RE.match(s):
+        raise CompileError("Value %r is not a plain number or identifier." % (s,))
+    return s
 
 
 # --------------------------------------------------------------------------- #
