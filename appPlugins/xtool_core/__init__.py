@@ -20,3 +20,7 @@ from .job import (BoardInput, JobResult, build_job, alignment_preamble, sanitise
 
 __all__ += ['BoardInput', 'JobResult', 'build_job', 'alignment_preamble', 'sanitise_name',
             'board_bounds', 'job_files_for', 'stale_files']
+
+from .test_patterns import build_test_patterns
+
+__all__ += ['build_test_patterns']

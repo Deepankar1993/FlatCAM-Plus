@@ -19,6 +19,7 @@ MODULES = [
     "test_xtool_isolation",
     "test_xtool_svg",
     "test_xtool_job",
+    "test_xtool_patterns",
 ]
 
 
