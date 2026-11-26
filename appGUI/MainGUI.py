@@ -4572,6 +4572,14 @@ class MainGUI(QtWidgets.QMainWindow):
                 if key == QtCore.Qt.Key.Key_X:
                     self.app.abort_all_tasks()
                     return
+                # Job Automation (the menu shows Ctrl+Alt+J; plugin shortcuts are dispatched here)
+                if key == QtCore.Qt.Key.Key_J:
+                    self.app.job_automation_tool.run(toggle=True)
+                    return
+                # xTool Job
+                if key == QtCore.Qt.Key.Key_T:
+                    self.app.xtool_tool.run(toggle=True)
+                    return
             # CTRL + SHIFT
             if modifiers == QtCore.Qt.KeyboardModifier.ControlModifier | QtCore.Qt.KeyboardModifier.ShiftModifier:
                 if key == QtCore.Qt.Key.Key_S:

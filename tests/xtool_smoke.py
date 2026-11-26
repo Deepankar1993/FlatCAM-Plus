@@ -74,6 +74,46 @@ def _pauses_before_first_cut(text):
     return n, start
 
 
+SAMPLE_DRL = """M48
+METRIC,TZ
+T1C0.800
+T2C1.000
+%
+T1
+X3.000Y3.000
+X7.000Y7.000
+T2
+X5.000Y3.000
+M30
+"""
+
+
+def _load_excellon(app_qt, fc, path, outname):
+    fc.f_handlers.open_excellon(path, outname=outname, plot=False)
+    for _ in range(200):
+        _pump(app_qt, 4)
+        if outname in fc.collection.get_names():
+            return True
+    return False
+
+
+def _drill_tool_order(text):
+    """Tool diameters in the order they are drilled (from the 'Tool Diameter' comments that
+    follow each tool change), and the line index of the preamble / first drilling move."""
+    import re
+    lines = text.splitlines()
+    start = next((i for i, ln in enumerate(lines) if ln.startswith('(xTool job: alignment check)')), -1)
+    order = []
+    for ln in lines[start + 1:]:
+        m = re.search(r'Tool Dia(?:meter)?[^0-9]*([0-9.]+)', ln, re.IGNORECASE) or \
+            re.match(r'^T\d+.*?C([0-9.]+)', ln)
+        if m:
+            d = round(float(m.group(1)), 3)
+            if not order or order[-1] != d:
+                order.append(d)
+    return order
+
+
 def run_tests(app_qt, fc, out_dir):
     sample = os.path.join(ROOT, "tests_laser", "square.gbr")
     ok = _load(app_qt, fc, sample, "sq_top") and _load(app_qt, fc, sample, "sq_edge")
@@ -121,9 +161,42 @@ def run_tests(app_qt, fc, out_dir):
     p = os.path.join(folder, "smoke_board_drill.drl")
     drl = open(p, encoding="utf-8").read() if os.path.isfile(p) else ""
     record("drl_has_3.175_tool", "C3.1750" in drl, [ln for ln in drl.splitlines() if "C" in ln and ln.startswith("T")])
+    coords = [ln for ln in drl.splitlines() if ln.startswith("X")]
+    record("drl_metric_decimal_coords", bool(coords) and all("." in ln for ln in coords) and "METRIC" in drl,
+           str(coords[:2]))
 
     left = [n for n in fc.collection.get_names() if n.startswith("_xtool_tmp_")]
     record("no_temp_objects_left", not left, str(left))
+
+    # board drills: the mark tool (3.175, the largest) must be drilled FIRST in _drill.nc
+    drl_path = os.path.join(out_dir, "sample_drills.drl")
+    with open(drl_path, "w") as fh:
+        fh.write(SAMPLE_DRL)
+    ok = _load_excellon(app_qt, fc, drl_path, "sq_drills")
+    record("load_excellon", ok, "")
+    tool.refresh_layer_combos()
+    tool.ui.drills_combo.set_value("sq_drills")
+    tool.ui.name_entry.set_value("smoke drills")
+    _pump(app_qt)
+    summary = tool._export_sync()
+    _pump(app_qt, 20)
+    p = os.path.join(out_dir, "smoke_drills", "smoke_drills_drill.nc")
+    dtext = open(p, encoding="utf-8").read() if os.path.isfile(p) else ""
+    order = _drill_tool_order(dtext)
+    record("drill_mark_tool_first", bool(order) and order[0] == 3.175, "tool order %s" % order)
+    record("drill_all_tools_present", sorted(order) == [0.8, 1.0, 3.175], "tool order %s" % order)
+    body = dtext.splitlines()
+    pre = next((i for i, ln in enumerate(body) if ln.startswith('(xTool job: alignment check)')), 0)
+    body = [ln.strip() for ln in body[pre:]]
+    stops = [i for i, ln in enumerate(body) if ln == 'M05']
+    plunges = [i for i, ln in enumerate(body) if ln.startswith('G01 Z-')]
+    record("drill_end_code_once_at_end", len(stops) == 1 and bool(plunges) and stops[0] > plunges[-1],
+           "M05 at %s, last plunge at %s" % (stops, plunges[-1:] if plunges else None))
+    if os.environ.get("XTOOL_SMOKE_DUMP"):
+        print(dtext)
+    tool.ui.drills_combo.set_value("(none)")
+    tool.ui.name_entry.set_value("smoke board")
+    _pump(app_qt)
 
     tests_folder = tool.on_export_tests()
     record("test_patterns_written", bool(tests_folder) and len(os.listdir(tests_folder)) == 3,
@@ -194,6 +267,84 @@ def run_tests(app_qt, fc, out_dir):
     finally:
         dict.__setitem__(opts, 'cncjob_prepend', prev_prepend)
 
+    # an SVG-phase failure part way must not leave old G-code (for old marks) or a mix of files
+    pre_dir = os.path.join(out_dir, "smoke_prepend")
+    before = sorted(os.listdir(pre_dir))
+    calls = {"n": 0}
+    real_write = tool._write_text
+
+    def _fail_second(path, text):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise OSError("simulated disk full")
+        real_write(path, text)
+
+    tool._write_text = _fail_second
+    try:
+        summary = tool._export_sync()
+    finally:
+        del tool._write_text
+    _pump(app_qt, 10)
+    after = sorted(os.listdir(pre_dir))
+    record("svg_failure_reported", summary is None, "")
+    record("svg_failure_had_full_set", any(f.endswith(".nc") for f in before), str(before))
+    record("svg_failure_leaves_no_job_files", after == [], "before=%s after=%s" % (before, after))
+    record("buttons_reenabled_after_svg_failure", tool.ui.export_button.isEnabled(), "")
+
+    # busy gating: while an export runs, no edit re-enables Export and on_export refuses to start
+    tool._set_busy(True)
+    tool.ui.name_entry.set_value("smoke busy")       # textChanged -> update_export_enabled
+    tool.on_mark_edited('a')
+    tool.update_export_enabled()
+    _pump(app_qt)
+    record("busy_keeps_export_disabled", not tool.ui.export_button.isEnabled()
+           and not tool.ui.export_tests_button.isEnabled(), "")
+    started = {"n": 0}
+    real_collect = tool.collect_export_job
+
+    def _count_collect():
+        started["n"] += 1
+        return real_collect()
+
+    tool.collect_export_job = _count_collect
+    try:
+        tool.on_export()
+        res = tool.on_export_tests()
+    finally:
+        del tool.collect_export_job
+    _pump(app_qt, 10)
+    record("busy_on_export_refused", started["n"] == 0 and res is None,
+           "collect calls=%d tests=%s" % (started["n"], res))
+    tool._set_busy(False)
+    _pump(app_qt)
+    record("not_busy_export_enabled_again", tool.ui.export_button.isEnabled()
+           and tool.ui.export_tests_button.isEnabled(), "")
+
+    # test patterns need no board: no top copper, no marks, no name -> Export off, tests on
+    tool.ui.top_copper_combo.clear()
+    tool.ui.name_entry.set_value("")
+    tool.ui.ax_entry.setText("")
+    tool.update_export_enabled()
+    _pump(app_qt)
+    record("no_board_export_disabled", not tool.ui.export_button.isEnabled(), "")
+    record("no_board_tests_enabled", tool.ui.export_tests_button.isEnabled(), tool.ui.status_label.text()[:120])
+    shutil.rmtree(os.path.join(out_dir, "xtool_tests"), ignore_errors=True)
+    tests_folder = tool.on_export_tests()
+    record("no_board_tests_written", bool(tests_folder) and len(os.listdir(tests_folder)) == 3, str(tests_folder))
+    # invalid settings disable (and block) the test patterns too
+    tool.ui.gap_entry.set_value(0.01)                # gap < line width -> error
+    _pump(app_qt)
+    record("bad_settings_tests_disabled", not tool.ui.export_tests_button.isEnabled(), "")
+    record("bad_settings_tests_refused", tool.on_export_tests() is None, "")
+    tool.ui.gap_entry.set_value(0.25)
+    tool.refresh_layer_combos()
+    tool.ui.top_copper_combo.set_value("sq_top")
+    tool.ui.outline_combo.set_value("sq_edge")
+    tool.ui.name_entry.set_value("smoke prepend")
+    tool.on_suggest_marks()
+    _pump(app_qt)
+    record("board_restored_export_enabled", tool.ui.export_button.isEnabled(), tool.ui.status_label.text()[:120])
+
     # inch project: the same 8 mm-number square is now 8 inch; the CNC files must still be mm
     opts = getattr(fc.options, 'options', fc.options)
     prev_units, prev_app, prev_io = opts['units'], fc.app_units, fc.f_handlers.app_units
@@ -235,6 +386,23 @@ def run_tests(app_qt, fc, out_dir):
         dict.__setitem__(opts, 'units', prev_units)
         fc.app_units = prev_app
         fc.f_handlers.app_units = prev_io
+
+    # keyboard shortcuts: Ctrl+Alt+J (Job Automation) and Ctrl+Alt+T (xTool Job) on the main window
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtCore import Qt
+    mods = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier
+
+    def _shown():
+        w = fc.ui.plugin_scroll_area.widget()
+        return w.objectName() if w is not None else None
+
+    fc.call_source = 'app'
+    QTest.keyClick(fc.ui, Qt.Key.Key_J, mods)
+    _pump(app_qt, 10)
+    record("shortcut_ctrl_alt_j", _shown() == fc.job_automation_tool.pluginName, str(_shown()))
+    QTest.keyClick(fc.ui, Qt.Key.Key_T, mods)
+    _pump(app_qt, 10)
+    record("shortcut_ctrl_alt_t", _shown() == tool.pluginName, str(_shown()))
 
 
 def main():

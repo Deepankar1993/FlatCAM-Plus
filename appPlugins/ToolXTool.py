@@ -8,22 +8,22 @@ import os
 import re
 from contextlib import contextmanager
 
-from PyQt6 import QtWidgets, QtGui, QtCore
-from shapely.geometry import LineString, Point, box
+from PyQt6 import QtWidgets, QtCore
+from shapely.geometry import LineString, box
 from shapely.ops import unary_union
 
 from appTool import AppTool
 from appGUI.GUIElements import (VerticalScrollArea, FCLabel, FCButton, FCFrame, GLay, FCEntry,
                                 FCComboBox, FCDoubleSpinner, RadioSet)
 from appPlugins.xtool_core import (XToolSettings, Registration, Mark, MARK_DIA_CHOICES,
-                                   BoardInput, mark_ring, mark_cross, guess_layers,
+                                   BoardInput, guess_layers,
                                    geom_to_mm, tools_to_mm, outline_polygon, NONE_LABEL,
-                                   mark_draw_shapes, build_job, job_files_for, stale_files,
-                                   sanitise_name, build_test_patterns)
+                                   mark_draw_shapes, build_job, sanitise_name, build_test_patterns)
 # Pure (Qt-free) export helpers live in the core so headless tests can import them.
 from appPlugins.xtool_core.cnc import (to_mm_factor, scale_tools_dict, marks_excellon_tools,  # noqa: F401
                                        pp_pause_kind, pause_preamble, outline_cut_path)
-from appPlugins.xtool_core.job import SUFFIX_OUTLINE, SUFFIX_MARKS_DRILL, SUFFIX_DRILL, SUFFIX_DRILL_DRL
+from appPlugins.xtool_core.job import (SUFFIX_OUTLINE, SUFFIX_MARKS_DRILL, SUFFIX_DRILL, SUFFIX_DRILL_DRL,
+                                       KNOWN_SUFFIXES)
 from appAutomation.job_runner import is_failure_result
 
 import logging
@@ -87,6 +87,9 @@ class ToolXTool(AppTool):
         self._drawn = False
         # {(outline name, top copper name): (bounds_mm, board_poly)}
         self._board_cache = {}
+        # True from the moment an export starts until its CNC phase (or failure) is finished:
+        # keeps both export buttons disabled whatever the user edits meanwhile
+        self._busy = False
 
         self.connect_signals_at_init()
 
@@ -162,6 +165,8 @@ class ToolXTool(AppTool):
             w.valueChanged.connect(self.update_export_enabled)
         ui.mark_dia_combo.currentTextChanged.connect(self.on_mark_dia_changed)
         ui.name_entry.textChanged.connect(self.update_export_enabled)
+        ui.pp_combo.currentIndexChanged.connect(self.update_export_enabled)
+        ui.drills_combo.currentIndexChanged.connect(self.update_export_enabled)
 
         ui.out_dir_button.clicked.connect(self.on_choose_out_dir)
         ui.refresh_button.clicked.connect(self.refresh_layer_combos)
@@ -341,8 +346,15 @@ class ToolXTool(AppTool):
         bounds, _poly = info
         try:
             margin = self.ui.margin_entry.get_value()
-            reg = Registration.suggest(bounds, margin, self.ui.flip_method_radio.get_value(),
-                                       self.ui.flip_dir_radio.get_value())
+            method = self.ui.flip_method_radio.get_value()
+            dia = self._mark_dia_or_none()
+            reg = Registration.suggest(bounds, margin, method, self.ui.flip_dir_radio.get_value(),
+                                       mark_dia=dia)
+            used = Registration.min_margin(method, dia)
+            if used > margin + 1e-9:
+                self.app.inform.emit('[WARNING_NOTCL] %s %.2f mm %s' % (
+                    _("Marks suggested with a margin of"), used,
+                    _("so the mark and its crosshair stay off the board.")))
         except Exception as err:
             log.debug("ToolXTool.on_suggest_marks() --> %s" % str(err))
             self.draw_marks()
@@ -352,6 +364,13 @@ class ToolXTool(AppTool):
         self._write_mark('b', reg.b)
         self.draw_marks()
         self.update_export_enabled()
+
+    def _mark_dia_or_none(self):
+        try:
+            dia = float(self.ui.mark_dia_combo.currentText().replace(',', '.'))
+        except ValueError:
+            return None
+        return dia if dia > 0 else None
 
     def on_mark_edited(self, which):
         if self._loading:
@@ -452,8 +471,9 @@ class ToolXTool(AppTool):
             drills=drills)
 
     # --------------------------------------------------------------- validation
-    def collect_problems(self):
-        """All (severity, message) problems plus the Registration (None if marks incomplete)."""
+    def settings_problems(self):
+        """(severity, message) problems of the laser/mark settings alone (all that the test
+        patterns need), plus the XToolSettings (None when unreadable)."""
         problems = []
         try:
             settings = self.settings_from_ui()
@@ -463,6 +483,22 @@ class ToolXTool(AppTool):
             problems.append(('error', str(err)))
         if settings is not None and settings.mark_dia <= 0:
             problems.append(('error', _("Mark diameter must be greater than zero.")))
+        return problems, settings
+
+    @staticmethod
+    def pp_pause_warning(pp):
+        """Warning text when preprocessor ``pp`` has no reliable M0 pause, else None."""
+        kind = pp_pause_kind(pp)
+        if kind == 'warn':
+            return _("Preprocessor '%s' may not pause on M0: check that the alignment stops "
+                     "work on your machine.") % pp
+        if kind == 'dwell':
+            return _("Preprocessor '%s' has no M0: the alignment stops are long dwells.") % pp
+        return None
+
+    def collect_problems(self):
+        """All (severity, message) problems plus the Registration (None if marks incomplete)."""
+        problems, settings = self.settings_problems()
 
         if self._obj_by_name(self.ui.top_copper_combo.currentText(), 'gerber') is None:
             problems.append(('error', _("Select the top copper layer.")))
@@ -475,7 +511,17 @@ class ToolXTool(AppTool):
         else:
             info = self._board_info()
             if info is not None:
-                problems += reg.validate(info[1])
+                problems += reg.validate(info[1], settings.mark_dia if settings is not None else 0.0)
+
+        exc = self._obj_by_name(self.ui.drills_combo.currentText(), 'excellon')
+        if exc is not None:
+            n_slots = sum(len(t.get('slots', []) or []) for t in exc.tools.values())
+            if n_slots:
+                problems.append(('warning', _("The drill file has %d slot(s): slots are NOT exported, "
+                                              "only round holes.") % n_slots))
+        pp_warn = self.pp_pause_warning(self.ui.pp_combo.get_value())
+        if pp_warn:
+            problems.append(('warning', pp_warn))
         return problems, reg
 
     def update_export_enabled(self, *args):
@@ -497,8 +543,10 @@ class ToolXTool(AppTool):
         self.ui.status_label.setText('<br>'.join(parts))
 
         ok = not errors
-        self.ui.export_button.setEnabled(ok)
-        self.ui.export_tests_button.setEnabled(ok)
+        # the test patterns need no board: only the laser/mark settings must be valid
+        tests_ok = not [m for sev, m in self.settings_problems()[0] if sev == 'error']
+        self.ui.export_button.setEnabled(ok and not self._busy)
+        self.ui.export_tests_button.setEnabled(tests_ok and not self._busy)
         return ok
 
     # ------------------------------------------------------------------ drawing
@@ -644,6 +692,7 @@ class ToolXTool(AppTool):
         path = QtWidgets.QFileDialog.getExistingDirectory(self, _("Choose the output folder"), start)
         if path:
             self.ui.out_dir_entry.set_value(path)
+            self.app.options['tools_xtool_out_dir'] = path      # remembered for the next session
 
     def on_plugin_cleanup(self):
         self._teardown()
@@ -707,6 +756,9 @@ class ToolXTool(AppTool):
         }
 
     def on_export(self):
+        if self._busy:
+            self.app.inform.emit('[WARNING_NOTCL] %s' % _("An xTool export is already running."))
+            return
         try:
             job = self.collect_export_job()
         except ValueError as err:
@@ -717,7 +769,9 @@ class ToolXTool(AppTool):
         self.app.worker_task.emit({'fcn': self._export_worker, 'params': [job]})
 
     def _set_busy(self, busy):
-        """Export buttons off while an export runs; afterwards back to the validation state."""
+        """Export buttons off while an export runs (edits meanwhile cannot re-enable them);
+        afterwards back to the validation state."""
+        self._busy = bool(busy)
         if busy:
             self.ui.export_button.setEnabled(False)
             self.ui.export_tests_button.setEnabled(False)
@@ -774,34 +828,62 @@ class ToolXTool(AppTool):
                 'cnc_error': cnc_error}
 
     @staticmethod
-    def _expected_files(job, board):
-        inp = job['input']
+    def _write_text(path, text):
+        with open(path, 'w', encoding='utf-8', newline='\n') as fh:
+            fh.write(text)
 
-        def has(g):
-            return g is not None and not g.is_empty
-
-        expected = job_files_for(board, inp.bottom_copper is not None, has(inp.top_legend),
-                                 has(inp.bottom_legend))
-        if not has(inp.outline):
-            expected.discard('%s_%s' % (board, SUFFIX_OUTLINE))
-        return expected
+    @staticmethod
+    def _remove_board_files(folder, board):
+        """Remove every file this export can write for ``board`` (SVGs, notes, G-Code, .drl).
+        Returns the names that could not be removed."""
+        left = []
+        for sfx in KNOWN_SUFFIXES:
+            name = '%s_%s' % (board, sfx)
+            path = os.path.join(folder, name)
+            if os.path.lexists(path):
+                try:
+                    os.remove(path)
+                except OSError as err:
+                    log.warning("ToolXTool could not remove %s: %s" % (path, str(err)))
+                    left.append(name)
+        return left
 
     def _export_files(self, job):
         """Build the SVGs/notes and write them to <out>/<board>/. Thread-safe (no Qt).
-        Returns (folder, JobResult); raises ValueError / OSError."""
+        Returns (folder, JobResult); raises ValueError / RuntimeError with a user message.
+
+        Every file of this board from an earlier export (the G-Code and .drl included) is
+        removed BEFORE anything is written, so a failure part way can never leave new SVGs next
+        to old ones or old G-Code made for different marks. The CNC phase writes the G-Code
+        afterwards and removes it again if it fails."""
         inp = job['input']
-        result = build_job(inp, job['settings'], job['reg'], job['version'])
+        try:
+            result = build_job(inp, job['settings'], job['reg'], job['version'])
+        except ValueError as err:
+            raise ValueError('%s (%s)' % (str(err), _("nothing was written, existing files are unchanged")))
         board = sanitise_name(inp.name)
         folder = os.path.join(job['out_root'], board)
-        os.makedirs(folder, exist_ok=True)
-        for old in stale_files(os.listdir(folder), board, self._expected_files(job, board)):
-            try:
-                os.remove(os.path.join(folder, old))
-            except OSError as err:
-                log.warning("ToolXTool._export_files() could not remove %s: %s" % (old, str(err)))
-        for name, text in result.files.items():
-            with open(os.path.join(folder, name), 'w', encoding='utf-8', newline='\n') as fh:
-                fh.write(text)
+        try:
+            os.makedirs(folder, exist_ok=True)
+        except OSError as err:
+            raise RuntimeError('%s (%s)' % (str(err), _("nothing was written")))
+        left = self._remove_board_files(folder, board)
+        if left:
+            raise RuntimeError('%s %s: %s. %s' % (
+                _("Could not remove the old job files in"), folder, ', '.join(left),
+                _("Nothing new was written; the files listed belong to an earlier export and may not "
+                  "match each other.")))
+        try:
+            for name, text in result.files.items():
+                self._write_text(os.path.join(folder, name), text)
+        except OSError as err:
+            left = self._remove_board_files(folder, board)
+            msg = '%s. %s %s' % (str(err), _("NO valid job files are in"), folder)
+            if left:
+                msg += ' (%s: %s)' % (_("could not remove, do NOT use"), ', '.join(left))
+            else:
+                msg += ' (%s)' % _("all files of this board were removed")
+            raise RuntimeError(msg)
         return folder, result
 
     # ------------------------------------------------------------- CNC export
@@ -891,13 +973,17 @@ class ToolXTool(AppTool):
     def _write_drl(self, exc_obj, name, path):
         """Excellon copy through the app's exporter, always metric like the G-Code."""
         opts = getattr(self.app.options, 'options', self.app.options)
-        prev_units = opts['excellon_exp_units']
-        dict.__setitem__(opts, 'excellon_exp_units', 'METRIC')     # bypass the change callback
+        # metric + decimal-point coordinates: the fixed-digit format overflows above 99 mm
+        forced = {'excellon_exp_units': 'METRIC', 'excellon_exp_format': 'dec'}
+        prev = {k: opts[k] for k in forced}
+        for k, v in forced.items():
+            dict.__setitem__(opts, k, v)     # bypass the change callback
         try:
             text = self.app.f_handlers.export_excellon(obj_name=name, filename=None, local_use=exc_obj,
                                                        use_thread=False)
         finally:
-            dict.__setitem__(opts, 'excellon_exp_units', prev_units)
+            for k, v in prev.items():
+                dict.__setitem__(opts, k, v)
         if not text or text == 'fail':
             raise RuntimeError('%s: %s' % (_("Could not write"), path))
         # the exporter writes tool diameters with 2 decimals (3.175 -> 3.17): restore the precision
@@ -920,12 +1006,9 @@ class ToolXTool(AppTool):
         inp, reg, s = job['input'], job['reg'], job['settings']
         board = sanitise_name(inp.name)
         pp = job['pp']
-        kind = pp_pause_kind(pp)
-        if kind == 'warn':
-            warnings.append(_("Preprocessor '%s' may not pause on M0: check that the alignment stops "
-                              "work on your machine.") % pp)
-        elif kind == 'dwell':
-            warnings.append(_("Preprocessor '%s' has no M0: the alignment stops are long dwells.") % pp)
+        pp_warn = self.pp_pause_warning(pp)
+        if pp_warn:
+            warnings.append(pp_warn)
         preamble = pause_preamble(reg, job['safe_z'], pp)
         if job.get('prepend', '').strip():
             # export_gcode() drops the user's prepend snippet when a preamble is given
@@ -949,10 +1032,13 @@ class ToolXTool(AppTool):
                 if os.path.exists(t):
                     os.remove(t)
 
-        # -dpp = full depth: one plunge per hole, whatever the app's multi-depth preference is
+        # -dpp = full depth: one plunge per hole, whatever the app's multi-depth preference is.
+        # -order none: drill the tools in Excellon order (tool 1 = the marks first, spec). With the
+        # default diameter sort the end code was attached to the (largest) mark tool, which the
+        # exporter still writes first -> spindle stop / end move in the middle of the file.
         drill_opts = ('-drillz %.4f -dpp %.4f -travelz %.4f -feedrate_z %.4f -feedrate_rapid %.4f '
                       '-spindlespeed %d -toolchangez %.4f -toolchangexy 0,0 -startz %.4f -endz %.4f '
-                      '-endxy 0,0 -pp %s' % (
+                      '-endxy 0,0 -order none -pp %s' % (
                           job['drill_z'], max(abs(job['drill_z']), 0.01), job['safe_z'], job['drill_feed'],
                           job['drill_rapid'], job['spindle'], job['toolchange_z'], job['safe_z'],
                           job['safe_z'], pp))
@@ -1009,8 +1095,14 @@ class ToolXTool(AppTool):
         return warnings, written, error
 
     def on_export_tests(self):
+        if self._busy:
+            self.app.inform.emit('[WARNING_NOTCL] %s' % _("An xTool export is already running."))
+            return None
         try:
-            settings = self.settings_from_ui()
+            problems, settings = self.settings_problems()
+            errors = [m for sev, m in problems if sev == 'error']
+            if errors:
+                raise ValueError(errors[0])
             folder = os.path.join(self._out_root(), TESTS_FOLDER)
             os.makedirs(folder, exist_ok=True)
             for name, text in build_test_patterns(settings).items():

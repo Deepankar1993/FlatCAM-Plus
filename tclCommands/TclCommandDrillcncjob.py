@@ -46,6 +46,7 @@ class TclCommandDrillcncjob(TclCommandSignaled):
         ('las_min_pwr', float),
         ('pp', str),
         ('opt_type', str),
+        ('order', str),
         ('diatol', float),
         ('muted', str),
         ('outname', str)
@@ -84,6 +85,8 @@ class TclCommandDrillcncjob(TclCommandSignaled):
             ('opt_type', 'Name of move optimization type. B by default for Basic OR-Tools, M for Metaheuristic OR-Tools'
                          'T from Travelling Salesman Algorithm. B and M works only for 64bit application flavor and '
                          'T works only for 32bit application flavor'),
+            ('order', 'Tool order: "fwd" (default, ascending diameter), "rev" (descending diameter) or "none" '
+                      '(the order of the tools in the Excellon object).'),
             ('diatol', 'Tolerance. Percentange (0.0 ... 100.0) within which dias in drilled_dias will be judged to be '
                        'the same as the ones in the tools from the Excellon object. E.g: if in drill_dias we have a '
                        'diameter with value 1.0, in the Excellon we have a tool with dia = 1.05 and we set a tolerance '
@@ -262,6 +265,9 @@ class TclCommandDrillcncjob(TclCommandSignaled):
 
             # Path optimization
             opt_type = args["opt_type"] if "opt_type" in args and args["opt_type"] else 'R'
+            tool_order = str(args["order"]).lower() if "order" in args and args["order"] else 'fwd'
+            if tool_order not in ('fwd', 'rev', 'none'):
+                self.raise_tcl_error("The 'order' option must be fwd, rev or none, not: %s" % tool_order)
 
             # ##########################################################################################
             # ################# Set parameters #########################################################
@@ -351,7 +357,7 @@ class TclCommandDrillcncjob(TclCommandSignaled):
             # Excellon optimization
             cnc_job_obj.excellon_optimization_type = opt_type
 
-            ret_val = cnc_job_obj.tcl_gcode_from_excellon_by_tool(obj, tools, is_first=True)
+            ret_val = cnc_job_obj.tcl_gcode_from_excellon_by_tool(obj, tools, order=tool_order, is_first=True)
             if ret_val == 'fail':
                 return 'fail'
 
