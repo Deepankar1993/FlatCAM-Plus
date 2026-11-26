@@ -6681,11 +6681,16 @@ class ShortcutsTab(QtWidgets.QWidget):
                         <td height="20"><strong>%s</strong></td>
                         <td>&nbsp;%s</td>
                     </tr>
+                    <tr height="20">
+                        <td height="20"><strong>%s</strong></td>
+                        <td>&nbsp;%s</td>
+                    </tr>
                 </tbody>
             </table>
         """ % (
             # CTRL + ALT section
             _('Ctrl+Alt+X'), _("Abort current task (gracefully)"),
+            _('Ctrl+Alt+T'), _("xTool Job"),
 
             # CTRL + SHIFT section
             _('Ctrl+Shift+S'), _("Save Project As"),

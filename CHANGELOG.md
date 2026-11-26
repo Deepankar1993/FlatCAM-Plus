@@ -8,6 +8,14 @@ CHANGELOG for FlatCAM Evo beta
 
 =================================================
 
+26.11.2026  (8.998.13 - xTool Job export plugin)
+
+- New plugin "xTool Job" (`Ctrl+Alt+T`, Plugins menu; `appPlugins/ToolXTool.py` with a Qt-free core in `appPlugins/xtool_core/`) that exports a PCB job for an xTool laser plus CNC. From top/bottom copper, legends, outline and drills it writes a folder per board with laser SVGs (one pure colour per operation; bottom side mirrored), legend SVGs, `_marks_drill.nc`, `_drill.nc`, `_drill.drl`, `_outline.nc` (all metric, with alignment pauses at registration marks A and B) and a `_job.txt` with the 8-step double-sided sequence.
+- Guided registration marks: two marks are suggested from the board bounds (or picked on the canvas), constrained to a common axis, drawn on the canvas, and export stays disabled until they are at least 20 mm apart and outside the board.
+- "Export Test Patterns" writes a 100 mm scale check and a 0.1 to 0.4 mm trace-and-gap test. Defaults live in new `tools_xtool_*` preferences.
+- The keyboard shortcut help table lists `Ctrl+Alt+T`. Chosen because `Ctrl+Alt+X` is Abort and `Ctrl+Alt+J` is Job Automation.
+- Known issue (pre-existing): with the installed matplotlib the legacy 2D graphics backend fails plotting (`PlotCanvasLegacy.py:1471 'ArtistList' object has no attribute 'clear'`); the default VisPy backend is unaffected.
+
 18.07.2026  (8.998.12 - Job Automation: fixed a keyboard shortcut collision)
 
 - Job Automation: the plugin's `Alt+J` shortcut silently never opened the panel, because it collided with the pre-existing Copper Thieving tool's own `Alt+J` shortcut (appPlugins/ToolCopperThieving.py) - Copper Thieving was registered first and won the ambiguous shortcut every time. Found by launching the freshly built exe and testing Alt+J directly: it opened Copper Thieving instead of Job Automation. Changed Job Automation's shortcut to `Ctrl+Alt+J`, which does not collide with any other plugin shortcut. The plugin remains reachable from the Plugins menu regardless.

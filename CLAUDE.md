@@ -23,7 +23,7 @@ make install
 .\build_windows.ps1
 ```
 
-There is **no test suite, no linter config, and no packaging config** (no tests/, pytest.ini, pyproject.toml, setup.py). Verification is manual: run the app. The default/PR branch is `mstanciu_Beta_8.995`, not master/main.
+There is **no linter config or Python packaging config** (no pyproject.toml, setup.py). `tests/` holds headless suites for the pure cores (`appAutomation/`, `appPlugins/xtool_core/`), run together with `.venv-build\Scripts\python.exe tests\run_all.py`, plus real-App harnesses (`tests/xtool_smoke.py`, `perf_probe.py`, `etch_test.py`); see `tests/README.md`. Everything else is verified by running the app. The default/PR branch is `mstanciu_Beta_8.995`, not master/main.
 
 User settings live outside the repo (`%APPDATA%\FlatCAM` on Windows, `~/.FlatCAM` elsewhere) unless `config/configuration.txt` sets `portable=True`. Crash tracebacks are appended to `log.txt` in that folder (a custom `sys.excepthook` in flatcam.py swallows them from the console).
 
