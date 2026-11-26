@@ -8,6 +8,12 @@ CHANGELOG for FlatCAM Evo beta
 
 =================================================
 
+27.11.2026  (8.998.14 - drill G-Code fixes)
+
+- `drillcncjob` (default `-order fwd`): when the Excellon file did not list its tools in ascending diameter order, the spindle stop and end move were attached to the last tool by diameter while the G-Code was written in file order, so the spindle stopped part way through and the file ended with it running. `camlib.CNCJob.tcl_gcode_from_excellon_by_tool()` now stores the tools in the order they are drilled, so the end code is always last.
+- First tool change below the tool-change height: 12 preprocessors (default, GRBL_11, GRBL_11_no_M6, Marlin, Repetier, Berta_CNC, Check_points, Default_no_M6, Line_xyz, NCCAD9, Toolchange_Manual, Toolchange_Probe_MACH3) replaced the tool-change Z with start Z for tool T1, e.g. a bit change at 2 mm. They now use the higher of the two, so a tool change never happens below `toolchangez`.
+- `tests/xtool_smoke.py`: two regression checks (non-ascending Excellon end code, first tool-change height); 70 checks.
+
 26.11.2026  (8.998.13 - xTool Job export plugin)
 
 - New plugin "xTool Job" (`Ctrl+Alt+T`, Plugins menu; `appPlugins/ToolXTool.py` with a Qt-free core in `appPlugins/xtool_core/`) that exports a PCB job for an xTool laser plus CNC. From top/bottom copper, legends, outline and drills it writes a folder per board with laser SVGs (one pure colour per operation; bottom side mirrored), legend SVGs, `_marks_drill.nc`, `_drill.nc`, `_drill.drl`, `_outline.nc` (all metric, with alignment pauses at registration marks A and B) and a `_job.txt` with the 8-step double-sided sequence.

@@ -4233,8 +4233,11 @@ class CNCjob(Geometry):
         # fill the data into the self.tools dictionary attribute of Excellon object
         # #############################################################################################################
         # #############################################################################################################
-        for it in all_tools:
-            for to_ol in tools:
+        # Iterate in processing order (`tools`), not Excellon file order: the exported G-code concatenates
+        # self.tools in insertion order and the end code is attached to the last processed tool, so the two
+        # orders must match or the spindle-stop/end code lands mid-file.
+        for to_ol in tools:
+            for it in all_tools:
                 if to_ol == it[0]:
                     sol_geo = []
 

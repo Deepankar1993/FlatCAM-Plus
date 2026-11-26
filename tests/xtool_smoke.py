@@ -87,6 +87,20 @@ X5.000Y3.000
 M30
 """
 
+# tools NOT in ascending diameter order (T1 is the bigger bit)
+SAMPLE_DRL_DESC = """M48
+METRIC,TZ
+T1C1.200
+T2C0.800
+%
+T1
+X3.000Y3.000
+X7.000Y7.000
+T2
+X5.000Y3.000
+M30
+"""
+
 
 def _load_excellon(app_qt, fc, path, outname):
     fc.f_handlers.open_excellon(path, outname=outname, plot=False)
@@ -210,7 +224,36 @@ def run_tests(app_qt, fc, out_dir):
     record("order_rev_rejected", not ok_rev and "_ord_rev" not in fc.collection.get_names(), msg_rev[:100])
     ok_no, msg_no = _tcl_try("drillcncjob sq_drills -drillz -1 -toolchangez 15 -order no -outname _ord_no")
     record("order_no_alias_accepted", ok_no and "_ord_no" in fc.collection.get_names(), msg_no[:100])
-    for n in ("_ord_rev", "_ord_no"):
+    # upstream drillcncjob: a NON-ascending Excellon (T1 bigger than T2) with the default -order fwd
+    # must still end with exactly one spindle stop after the last plunge, and the first tool change
+    # must not happen below -toolchangez even when -startz is lower
+    desc_path = os.path.join(out_dir, "desc_drills.drl")
+    with open(desc_path, "w") as fh:
+        fh.write(SAMPLE_DRL_DESC)
+    record("load_desc_excellon", _load_excellon(app_qt, fc, desc_path, "desc_drills"), "")
+    ok_fwd, msg_fwd = _tcl_try("drillcncjob desc_drills -drillz -1 -toolchangez 15 -startz 2 -endz 15 "
+                               "-pp GRBL_11 -outname _ord_fwd")
+    fwd_text = ""
+    fwd_obj = fc.collection.get_by_name("_ord_fwd")
+    if ok_fwd and fwd_obj is not None:
+        fwd_path = os.path.join(out_dir, "desc_fwd.nc")
+        fwd_obj.export_gcode(fwd_path, to_file=True)
+        fwd_text = open(fwd_path, encoding="utf-8").read() if os.path.isfile(fwd_path) else ""
+    fl = [ln.strip() for ln in fwd_text.splitlines()]
+    f_stops = [i for i, ln in enumerate(fl) if ln == 'M05']
+    f_plunges = [i for i, ln in enumerate(fl) if ln.startswith('G01 Z-')]
+    record("fwd_desc_end_code_at_end", len(f_stops) == 1 and bool(f_plunges) and f_stops[0] > f_plunges[-1],
+           "%s M05 at %s, last plunge at %s" % (msg_fwd[:60], f_stops, f_plunges[-1:]))
+    first_m6 = next((i for i, ln in enumerate(fl) if ln == 'M6'), None)
+    tc_z = None
+    if first_m6 is not None:
+        for ln in reversed(fl[:first_m6]):
+            if ln.startswith('G00 Z'):
+                tc_z = float(ln[5:])
+                break
+    record("first_toolchange_not_below_toolchangez", tc_z is not None and tc_z >= 15.0, "Z=%s" % tc_z)
+
+    for n in ("_ord_rev", "_ord_no", "_ord_fwd"):
         if fc.collection.get_by_name(n) is not None:
             fc.collection.delete_by_name(n, select_project=False)
     _pump(app_qt)
