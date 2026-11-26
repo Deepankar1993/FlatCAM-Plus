@@ -27,6 +27,11 @@ SUFFIX_MARKS_DRILL = 'marks_drill.nc'
 SUFFIX_DRILL = 'drill.nc'
 SUFFIX_DRILL_DRL = 'drill.drl'
 SUFFIX_OUTLINE = 'outline.nc'
+# SVG simplification tolerance (mm) for pad rings and trace lines: far below the laser spot,
+# but it cuts the vertex count of large boards (xTool Studio import time scales with it).
+SIMPLIFY_TOL = 0.002
+# A mark (disc) closer than this to copper, or a crosshair crossing copper, is warned about.
+MARK_COPPER_CLEARANCE = 1.0
 KNOWN_SUFFIXES = (SUFFIX_TOP_LASER, SUFFIX_BOTTOM_LASER, SUFFIX_TOP_LEGEND,
                   SUFFIX_BOTTOM_LEGEND, SUFFIX_JOB, SUFFIX_MARKS_DRILL, SUFFIX_DRILL,
                   SUFFIX_DRILL_DRL, SUFFIX_OUTLINE)
@@ -142,13 +147,42 @@ def frame_ops(outline, marks, s, mirror=None, mirror_pt=None):
     return ops
 
 
-def _side_ops(tools, outline, marks, s, mirror, mirror_pt):
-    """Laser-file ops for one side: pads, traces, outline, marks. Returns (ops, parts)."""
-    parts = classify_copper(tools)
-    ops = [SvgOp('op-pad', COL_PAD, mirror(pad_rings(parts, s)), 'fill'),
-           SvgOp('op-trace', COL_TRACE, mirror(trace_lines(parts, s)), 'stroke', s.line_width)]
+def simplified_rings(parts, s):
+    """Pad clearance rings simplified by SIMPLIFY_TOL (topology preserved)."""
+    return pad_rings(parts, s).simplify(SIMPLIFY_TOL, preserve_topology=True)
+
+
+def simplified_lines(parts, s):
+    """Trace isolation lines simplified by SIMPLIFY_TOL."""
+    return trace_lines(parts, s).simplify(SIMPLIFY_TOL, preserve_topology=False)
+
+
+def _side_ops(parts, outline, marks, s, mirror, mirror_pt):
+    """Laser-file ops for one side: pads, traces, outline, marks."""
+    ops = [SvgOp('op-pad', COL_PAD, mirror(simplified_rings(parts, s)), 'fill'),
+           SvgOp('op-trace', COL_TRACE, mirror(simplified_lines(parts, s)), 'stroke',
+                 s.line_width)]
     ops.extend(frame_ops(outline, marks, s, mirror, mirror_pt))
-    return ops, parts
+    return ops
+
+
+def mark_copper_warnings(reg, mark_dia, copper_by_side):
+    """Warnings for marks whose disc grown by MARK_COPPER_CLEARANCE, or whose crosshair,
+    touches copper. ``copper_by_side``: [(side name, copper geometry in board coordinates)].
+    The bottom copper is passed unmirrored: the mark hole goes straight through the board."""
+    out = []
+    for name, m in (('A', reg.a), ('B', reg.b)):
+        disc = Point(m.x, m.y).buffer(mark_dia / 2.0 + MARK_COPPER_CLEARANCE, 64)
+        cross = mark_cross(m, mark_dia)
+        for side, copper in copper_by_side:
+            if not _nonempty(copper):
+                continue
+            if disc.intersects(copper):
+                out.append('Mark %s is within %g mm of the %s copper.'
+                           % (name, MARK_COPPER_CLEARANCE, side))
+            elif cross.intersects(copper):
+                out.append('The crosshair of mark %s crosses the %s copper.' % (name, side))
+    return out
 
 
 def _fmt(v):
@@ -168,7 +202,8 @@ def _marks_table(reg, frame, label, mirror_pt=None):
     return lines
 
 
-def _notes(board, s, reg, version, top_frame, bottom_frame, double, stats, has_legend):
+def _notes(board, s, reg, version, top_frame, bottom_frame, double, stats, has_legend,
+           has_outline=True):
     axis, val = reg.flip_axis()
     out = ['xTool job: %s' % board,
            'Date: %s' % datetime.date.today().isoformat(),
@@ -179,7 +214,8 @@ def _notes(board, s, reg, version, top_frame, bottom_frame, double, stats, has_l
            'Flip line: %s = %s mm (board coordinates)' % (axis, _fmt(val)), '',
            'REGISTRATION MARKS (diameter %g mm)' % s.mark_dia]
     out += _marks_table(reg, top_frame, 'Top files')
-    out.append('G-code is zeroed on mark A; jog to Mark B to confirm rotation.')
+    out.append('G-code and the Excellon copy (%s_%s) use mark-A coordinates: zero on mark A; '
+               'jog to Mark B to confirm rotation.' % (board, SUFFIX_DRILL_DRL))
     if bottom_frame is not None:
         label = ('Bottom files (mirrored positions)' if double else
                  'Bottom legend file (mirrored positions)')
@@ -219,7 +255,10 @@ def _notes(board, s, reg, version, top_frame, bottom_frame, double, stats, has_l
     steps += ['Etch.',
               'Full drill - flip back to top up, zero on mark A, confirm at A and B, run '
               '%s_%s (the mark holes re-drill harmlessly).' % (board, SUFFIX_DRILL),
-              'Outline - laser outline (stage 3) and/or CNC %s_%s.' % (board, SUFFIX_OUTLINE),
+              ('Outline - laser outline (stage 3) and/or CNC %s_%s.' % (board, SUFFIX_OUTLINE))
+              if has_outline else
+              'Outline - no outline layer was selected: the outline G-code was not generated and '
+              'the SVGs have no outline layer; cut the board out by other means.',
               '(Optional) Fresh coat, then legend SVG(s), aligned on the holes. Switch off the '
               'mark and outline layers in Studio before burning.']
     for i, t in enumerate(steps, 1):
@@ -245,19 +284,27 @@ def build_job(inp, s, reg, version):
     bounds = board_bounds(inp)                      # raises ValueError('empty board')
     if inp.top_copper is None:
         raise ValueError('top copper required')
-    if _copper_geom(inp.top_copper) is None or _copper_geom(inp.top_copper).is_empty:
+    top_parts = classify_copper(inp.top_copper)
+    if not _nonempty(top_parts.copper):
         raise ValueError('top copper is empty')
-    if inp.bottom_copper is not None and not _nonempty(_copper_geom(inp.bottom_copper)):
-        raise ValueError('bottom copper is empty')
+    bottom_parts = None
+    if inp.bottom_copper is not None:
+        bottom_parts = classify_copper(inp.bottom_copper)
+        if not _nonempty(bottom_parts.copper):
+            raise ValueError('bottom copper is empty')
     board = sanitise_name(inp.name)
     warnings = []
 
     outline_poly = _outline_polygon(inp.outline)
     board_poly = outline_poly if _nonempty(outline_poly) else box(*bounds)
-    for sev, msg in list(s.validate()) + list(reg.validate(board_poly)):
+    for sev, msg in list(s.validate()) + list(reg.validate(board_poly, s.mark_dia)):
         if sev == 'error':
             raise ValueError(msg)
         warnings.append(msg)
+    copper_by_side = [('top', top_parts.copper)]
+    if bottom_parts is not None:
+        copper_by_side.append(('bottom', bottom_parts.copper))
+    warnings += mark_copper_warnings(reg, s.mark_dia, copper_by_side)
 
     marks = (reg.a, reg.b)
     minx, miny, maxx, maxy = bounds
@@ -284,9 +331,10 @@ def build_job(inp, s, reg, version):
     files = {}
     stats = {'top_frame': top_frame, 'bottom_frame': None, 'n_trace_lines': s.n_trace_lines()}
 
-    ops, parts = _side_ops(inp.top_copper, inp.outline, marks, s, ident, ident_pt)
+    ops = _side_ops(top_parts, inp.outline, marks, s, ident, ident_pt)
     files['%s_%s' % (board, SUFFIX_TOP_LASER)] = write_svg(ops, top_frame)
-    stats['top'] = {'n_flash_pads': parts.n_flash_pads, 'n_region_pads': parts.n_region_pads}
+    stats['top'] = {'n_flash_pads': top_parts.n_flash_pads,
+                    'n_region_pads': top_parts.n_region_pads}
 
     has_top_legend = _nonempty(inp.top_legend)
     if has_top_legend:
@@ -301,11 +349,10 @@ def build_job(inp, s, reg, version):
         bottom_frame = tuple(reg.mirror_geom(box(*top_frame)).bounds)
         stats['bottom_frame'] = bottom_frame
     if double:
-        ops, parts = _side_ops(inp.bottom_copper, inp.outline, marks, s,
-                               reg.mirror_geom, reg.mirror_point)
+        ops = _side_ops(bottom_parts, inp.outline, marks, s, reg.mirror_geom, reg.mirror_point)
         files['%s_%s' % (board, SUFFIX_BOTTOM_LASER)] = write_svg(ops, bottom_frame)
-        stats['bottom'] = {'n_flash_pads': parts.n_flash_pads,
-                           'n_region_pads': parts.n_region_pads}
+        stats['bottom'] = {'n_flash_pads': bottom_parts.n_flash_pads,
+                           'n_region_pads': bottom_parts.n_region_pads}
     if has_bottom_legend:
         lops = [SvgOp('op-legend', COL_LEGEND, reg.mirror_geom(inp.bottom_legend), 'fill')]
         lops += frame_ops(inp.outline, marks, s, reg.mirror_geom, reg.mirror_point)
@@ -313,5 +360,5 @@ def build_job(inp, s, reg, version):
 
     files['%s_%s' % (board, SUFFIX_JOB)] = _notes(
         board, s, reg, version, top_frame, bottom_frame, double, stats,
-        has_top_legend or has_bottom_legend)
+        has_top_legend or has_bottom_legend, _nonempty(inp.outline))
     return JobResult(files, warnings, stats)

@@ -193,6 +193,72 @@ def test_bottom_marks_all_modes():
                                    r.stats['bottom_frame']), (method, d, m)
 
 
+def test_empty_bottom_copper_rejected():
+    with pytest_raises(ValueError):
+        build_job(_inp(bottom_copper={}), XToolSettings(), REG, 'v')
+    empty_ap = {'10': {'type': 'C', 'geometry': [{'solid': Point(5, 5).buffer(0.5).difference(
+        Point(5, 5).buffer(0.6)), 'follow': Point(5, 5)}]}}
+    with pytest_raises(ValueError):
+        build_job(_inp(bottom_copper=empty_ap), XToolSettings(), REG, 'v')
+
+
+def test_mark_disc_over_board_rejected():
+    reg = Registration((-1, -1), (73, 53), 'eye', 'lr')      # centre outside, 3.175 disc is not
+    with pytest_raises(ValueError):
+        build_job(INPUT_TOP_ONLY, XToolSettings(), reg, 'v')
+    build_job(INPUT_TOP_ONLY, XToolSettings(mark_dia=0.8), reg, 'v')   # small disc is fine
+
+
+def test_mark_near_copper_warns():
+    pad = {'solid': Point(0.5, 0.5).buffer(0.8), 'follow': Point(0.5, 0.5)}
+    near = {'10': {'type': 'C', 'geometry': [pad]}}
+    reg = Registration((-1.5, -1.5), (73, 53), 'eye', 'lr')  # disc clears the board, +1 mm does not
+    w = build_job(_inp(top_copper=COPPER, bottom_copper=near), XToolSettings(), reg, 'v').warnings
+    assert any('Mark A' in m and 'bottom copper' in m for m in w), w
+    assert not any('top copper' in m for m in w), w
+    assert not any('copper' in m for m in build_job(INPUT_TOP_ONLY, XToolSettings(), REG, 'v').warnings)
+
+
+def test_mark_crosshair_over_copper_warns():
+    ls = LineString([(20, 0.5), (50, 0.5)])
+    trace = {'10': {'type': 'C', 'geometry': [{'solid': ls.buffer(0.15), 'follow': ls}]}}
+    reg = Registration((35, -3), (35, 53), 'pin', 'lr')       # vertical arm reaches y = 1.5875
+    w = build_job(_inp(top_copper=trace), XToolSettings(), reg, 'v').warnings
+    assert any('crosshair of mark A crosses the top copper' in m for m in w), w
+    assert any('crosshair of mark A crosses the board' in m for m in w), w
+
+
+def test_simplified_isolation_within_tolerance():
+    from xtool_core.isolation import classify_copper, pad_rings, trace_lines
+    from xtool_core.job import simplified_rings, simplified_lines, SIMPLIFY_TOL
+    geoms = []
+    for i in range(6):
+        c = Point(5 + 4 * i, 5)
+        geoms.append({'solid': c.buffer(0.9), 'follow': c})
+    ls = LineString([(5, 5), (13, 9), (25, 9), (25, 5)])
+    tools = {'10': {'type': 'C', 'geometry': geoms},
+             '11': {'type': 'C', 'geometry': [{'solid': ls.buffer(0.2), 'follow': ls}]}}
+    parts = classify_copper(tools)
+    s = XToolSettings()
+    raw_r, simp_r = pad_rings(parts, s), simplified_rings(parts, s)
+    raw_l, simp_l = trace_lines(parts, s), simplified_lines(parts, s)
+    assert raw_r.hausdorff_distance(simp_r) <= SIMPLIFY_TOL + 1e-9
+    assert raw_l.hausdorff_distance(simp_l) <= SIMPLIFY_TOL + 1e-9
+    n = lambda g: sum(len(p.exterior.coords) + sum(len(i.coords) for i in p.interiors)
+                      for p in getattr(g, 'geoms', [g])) if g.geom_type.endswith('Polygon') else         sum(len(x.coords) for x in getattr(g, 'geoms', [g]))
+    assert n(simp_r) < n(raw_r) and n(simp_l) < n(raw_l), (n(simp_r), n(raw_r), n(simp_l), n(raw_l))
+    # the rings still do not cut into copper (at most a sliver of the tolerance width)
+    assert simp_r.intersection(parts.copper).area < 1e-3, simp_r.intersection(parts.copper).area
+    assert simp_r.is_valid
+
+
+def test_job_notes_without_outline():
+    t = build_job(INPUT_NO_OUTLINE, XToolSettings(), REG, 'v').files['demo_job.txt']
+    assert 'outline G-code was not generated' in t and 'CNC demo_outline.nc' not in t
+    t = build_job(INPUT_TOP_ONLY, XToolSettings(), REG, 'v').files['demo_job.txt']
+    assert 'CNC demo_outline.nc' in t and 'mark-A coordinates' in t
+
+
 def _run_all():
     fns = [v for k, v in sorted(globals().items())
            if k.startswith("test_") and callable(v)]
