@@ -43,6 +43,12 @@ class ToolLaser(AppTool):
 
         # the generated laser CNCJob object, used by the export button
         self.laser_cncjob = None
+        # the parameters used for the last generation, used to tag the export filename
+        self.laser_gen_params = None
+
+        # True while the UI is being filled programmatically, so that loading values
+        # does not look like a manual edit and flip the preset to 'Custom'
+        self._loading_ui = False
 
         # #############################################################################################################
         # ######################################## Tool GUI ###########################################################
@@ -135,12 +141,29 @@ class ToolLaser(AppTool):
 
         self.ui.reset_button.clicked.connect(self.set_tool_ui)
 
+        # Editing any parameter that a preset owns switches the preset to 'Custom', so the
+        # edit is not silently overwritten the next time the preset is (re)applied.
+        self.ui.power_entry.valueChanged.connect(self.on_param_edited)
+        self.ui.speed_entry.valueChanged.connect(self.on_param_edited)
+        self.ui.passes_entry.valueChanged.connect(self.on_param_edited)
+        self.ui.air_assist_cb.stateChanged.connect(self.on_param_edited)
+        self.ui.mode_radio.activated_custom.connect(self.on_param_edited)
+
     def set_tool_ui(self):
 
         self.clear_ui(self.layout)
         self.ui = LaserUI(layout=self.layout, app=self.app, presets=self.presets)
         self.pluginName = self.ui.pluginName
         self.connect_signals_at_init()
+
+        self._loading_ui = True
+
+        # The preset is applied FIRST: it fills the parameters it owns (power, speed,
+        # passes, air assist, laser mode). The last used values are restored after it, so
+        # a manual change - e.g. Constant (M3) instead of the preset's Dynamic (M4) -
+        # survives reopening the plugin instead of being reset by the preset.
+        self.ui.preset_combo.set_value(self.app.options["tools_laser_preset"])
+        self.on_preset_changed()
 
         # parameters from the application defaults
         self.ui.power_entry.set_value(int(self.app.options["tools_laser_power_pct"]))
@@ -152,14 +175,25 @@ class ToolLaser(AppTool):
         self.ui.air_assist_cb.set_value(self.app.options["tools_laser_air_assist"])
         self.ui.mode_radio.set_value(self.app.options["tools_laser_mode"])
 
-        # the preset; selecting it fills the parameters above unless it is 'Custom'
-        self.ui.preset_combo.set_value(self.app.options["tools_laser_preset"])
-        self.on_preset_changed()
+        # populate the preprocessor combo with ONLY laser preprocessors and select one
+        self.ui.pp_laser_combo.clear()
+        laser_pps = sorted(name for name in self.app.preprocessors.keys() if 'laser' in name.lower())
+        self.ui.pp_laser_combo.addItems(laser_pps)
+        for it in range(self.ui.pp_laser_combo.count()):
+            self.ui.pp_laser_combo.setItemData(
+                it, self.ui.pp_laser_combo.itemText(it), QtCore.Qt.ItemDataRole.ToolTipRole)
+        wanted_pp = self.app.options.get("tools_laser_ppname", "GRBL_laser")
+        if wanted_pp in laser_pps:
+            self.ui.pp_laser_combo.set_value(wanted_pp)
+        elif laser_pps:
+            self.ui.pp_laser_combo.set_value(laser_pps[0])
 
         # power source; when the power is set in the sender (LaserGRBL) the Power entry is disabled
         power_source = 'app' if self.app.options["tools_laser_power_in_app"] else 'sender'
         self.ui.power_source_radio.set_value(power_source)
         self.on_power_source_changed(power_source)
+
+        self._loading_ui = False
 
         # select in the Source Object combobox the object that is selected in the Project Tab, if any
         obj = self.app.collection.get_active()
@@ -182,11 +216,28 @@ class ToolLaser(AppTool):
         if preset is None or preset_name == 'Custom':
             return
 
-        self.ui.power_entry.set_value(int(preset['power_pct']))
-        self.ui.speed_entry.set_value(float(preset['speed']))
-        self.ui.passes_entry.set_value(int(preset['passes']))
-        self.ui.air_assist_cb.set_value(bool(preset['air_assist']))
-        self.ui.mode_radio.set_value(preset['laser_mode'])
+        # filling the parameters from the preset is not a manual edit
+        was_loading = self._loading_ui
+        self._loading_ui = True
+        try:
+            self.ui.power_entry.set_value(int(preset['power_pct']))
+            self.ui.speed_entry.set_value(float(preset['speed']))
+            self.ui.passes_entry.set_value(int(preset['passes']))
+            self.ui.air_assist_cb.set_value(bool(preset['air_assist']))
+            self.ui.mode_radio.set_value(preset['laser_mode'])
+        finally:
+            self._loading_ui = was_loading
+
+    def on_param_edited(self, *args):
+        """A parameter owned by a preset was changed by hand: switch the preset to
+        'Custom' so the value is kept instead of being overwritten by the preset."""
+        if self._loading_ui:
+            return
+        if self.ui.preset_combo.get_value() == 'Custom':
+            return
+        if self.ui.preset_combo.findText('Custom') < 0:
+            return
+        self.ui.preset_combo.set_value('Custom')
 
     def on_power_source_changed(self, val):
         """When the power is set in the sender (LaserGRBL), the Power entry is greyed out."""
@@ -331,6 +382,7 @@ class ToolLaser(AppTool):
             'speed': speed,
             'air_assist': air_assist,
             'laser_mode': laser_mode,
+            'ppname': self.ui.pp_laser_combo.get_value(),
         }
 
         tools_dict = laser_core.build_laser_tools_dict(
@@ -388,6 +440,17 @@ class ToolLaser(AppTool):
 
         self.laser_cncjob = cncjob
 
+        # remember the parameters used for THIS generation, so the export filename can
+        # be tagged with them (power/speed/beam/passes/overlap) - see _build_export_suffix()
+        self.laser_gen_params = {
+            'power_in_app': power_in_app,
+            'power_pct': power_pct,
+            'speed': speed,
+            'beam_width': beam_width,
+            'n_passes': n_passes,
+            'overlap': overlap,
+        }
+
         # remember the used parameters
         self.app.options['tools_laser_power_pct'] = power_pct
         self.app.options['tools_laser_power_max'] = power_max
@@ -397,6 +460,7 @@ class ToolLaser(AppTool):
         self.app.options['tools_laser_overlap'] = overlap
         self.app.options['tools_laser_air_assist'] = air_assist
         self.app.options['tools_laser_mode'] = laser_mode
+        self.app.options['tools_laser_ppname'] = self.ui.pp_laser_combo.get_value()
         self.app.options['tools_laser_power_in_app'] = power_in_app
         self.app.options['tools_laser_preset'] = self.ui.preset_combo.get_value()
 
@@ -429,14 +493,46 @@ class ToolLaser(AppTool):
 
         self._export_to_file(filename)
 
+    @staticmethod
+    def _fmt_num(val):
+        """Compact number formatting for filenames: whole numbers with no decimals,
+        otherwise up to 3 decimals with trailing zeros stripped (e.g. 900, 0.09, 12.5)."""
+        val = float(val)
+        if val == int(val):
+            return str(int(val))
+        return ('%.3f' % val).rstrip('0').rstrip('.')
+
+    def _build_export_suffix(self):
+        """Tag the export filename with the parameters used to generate the job, so the
+        file itself (as loaded in LaserGRBL) shows what it was burned with: power, speed,
+        beam width, passes and pass overlap."""
+        p = getattr(self, 'laser_gen_params', None)
+        if not p:
+            return ''
+        size_unit = 'mm' if str(self.app.app_units).upper() == 'MM' else 'in'
+        speed_unit = size_unit + 'min'
+
+        power_tag = ('P%spct' % self._fmt_num(p['power_pct'])) if p['power_in_app'] else 'Pfull'
+        parts = [
+            power_tag,
+            'S%s%s' % (self._fmt_num(p['speed']), speed_unit),
+            'B%s%s' % (self._fmt_num(p['beam_width']), size_unit),
+            '%sx' % self._fmt_num(p['n_passes']),
+        ]
+        if p['n_passes'] > 1:
+            parts.append('OV%spct' % self._fmt_num(p['overlap']))
+        return '_' + '_'.join(parts)
+
     def _default_export_filepath(self):
         """Build the default path the Export dialog opens at: a "Job" folder next to the
-        source (created if needed), with a file named after the source Gerber/Geometry."""
+        source (created if needed), with a file named after the source Gerber/Geometry and
+        tagged with the generation parameters (power/speed/beam/passes/overlap)."""
         src_name = getattr(self, 'laser_source_name', None)
         if src_name:
             default_name = str(src_name) + '_laser'
         else:
             default_name = str(self.laser_cncjob.obj_options['name'])
+        default_name += self._build_export_suffix()
 
         target_dir = None
         job_dir = getattr(self, 'laser_job_dir', None)
@@ -677,6 +773,17 @@ class LaserUI:
 
         param_grid.addWidget(self.mode_label, 12, 0)
         param_grid.addWidget(self.mode_radio, 12, 1)
+
+        # Preprocessor (laser G-code dialect) - only laser preprocessors are listed
+        self.pp_label = FCLabel('%s:' % _("Preprocessor"))
+        self.pp_label.setToolTip(
+            _("The preprocessor (G-code dialect) used to generate the laser job.\n"
+              "Only laser preprocessors are listed, so the output always uses laser\n"
+              "on/off (M3/M4/M5) commands instead of spindle and Z plunge moves.")
+        )
+        self.pp_laser_combo = FCComboBox()
+        param_grid.addWidget(self.pp_label, 14, 0)
+        param_grid.addWidget(self.pp_laser_combo, 14, 1)
 
         GLay.set_common_column_size([obj_grid, param_grid], 0)
 

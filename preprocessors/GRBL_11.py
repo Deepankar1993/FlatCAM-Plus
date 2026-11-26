@@ -136,7 +136,8 @@ class GRBL_11(PreProc):
         no_drills = 1
 
         if int(p.tool) == 1 and p.startz is not None:
-            z_toolchange = p.startz
+            # never change tools below the tool-change height (start Z may be lower)
+            z_toolchange = max(float(z_toolchange), float(p.startz))
 
         toolC_formatted = '%.*f' % (p.decimals, p.toolC)
 

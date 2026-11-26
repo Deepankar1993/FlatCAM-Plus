@@ -1,8 +1,11 @@
 # tests/
 
-Manual verification harnesses for FlatCAM Plus. There is no automated test suite;
-these instantiate the real `App` (a Qt window opens briefly) and exercise hot paths,
-then self-quit. They are dev tools, not CI.
+Verification for FlatCAM Plus. Two kinds:
+
+- **Headless suites** (`tests/test_*.py`, including the `test_xtool_*.py` suites for the xTool Job core) need no
+  Qt window; run them all with `.venv-build\Scripts\python.exe tests\run_all.py` (prints `ALL SUITES: PASS`).
+- **Real-App harnesses** (below) instantiate the real `App` (a Qt window opens briefly), exercise hot paths,
+  then self-quit. They are dev tools, not CI.
 
 Run them with the build virtualenv (the one that has PyQt6/shapely/vispy), from the
 **repo root**:
@@ -10,6 +13,7 @@ Run them with the build virtualenv (the one that has PyQt6/shapely/vispy), from 
 ```sh
 .venv-build\Scripts\python.exe tests\perf_probe.py
 .venv-build\Scripts\python.exe tests\etch_test.py
+.venv-build\Scripts\python.exe tests\xtool_smoke.py
 ```
 
 - **perf_probe.py** — loads a sample Gerber and times the interactive hot paths
@@ -19,6 +23,10 @@ Run them with the build virtualenv (the one that has PyQt6/shapely/vispy), from 
 - **etch_test.py** — functional smoke test for the Etch Compensation plugin: a valid
   etch factor creates a `<name>_comp` object; a `0`/negative factor is rejected
   gracefully (no crash). Prints `ETCH TEST: PASS=n FAIL=n`.
+- **xtool_smoke.py** — end-to-end test of the xTool Job plugin on the real App: loads sample Gerbers,
+  suggests marks, exports a job folder (SVGs, `.nc`, `.drl`, `job.txt`), checks alignment `M0` pauses, `G21`,
+  the 3.175 mm mark tool, test patterns, stale-file removal and that no temp objects remain; also drives the
+  real `on_export()` worker path. Prints `XTOOL SMOKE: PASS=n FAIL=n`.
 
 Each script puts the repo root on `sys.path` and `chdir`s to it, so it can be launched
 from anywhere, and exits via `os._exit` so no "Save changes?" dialog appears.

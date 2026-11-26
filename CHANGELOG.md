@@ -8,6 +8,79 @@ CHANGELOG for FlatCAM Evo beta
 
 =================================================
 
+27.11.2026  (8.998.14 - drill G-Code fixes)
+
+- `drillcncjob` (default `-order fwd`): when the Excellon file did not list its tools in ascending diameter order, the spindle stop and end move were attached to the last tool by diameter while the G-Code was written in file order, so the spindle stopped part way through and the file ended with it running. `camlib.CNCJob.tcl_gcode_from_excellon_by_tool()` now stores the tools in the order they are drilled, so the end code is always last.
+- First tool change below the tool-change height: 12 preprocessors (default, GRBL_11, GRBL_11_no_M6, Marlin, Repetier, Berta_CNC, Check_points, Default_no_M6, Line_xyz, NCCAD9, Toolchange_Manual, Toolchange_Probe_MACH3) replaced the tool-change Z with start Z for tool T1, e.g. a bit change at 2 mm. They now use the higher of the two, so a tool change never happens below `toolchangez`.
+- `tests/xtool_smoke.py`: two regression checks (non-ascending Excellon end code, first tool-change height); 70 checks.
+
+26.11.2026  (8.998.13 - xTool Job export plugin)
+
+- New plugin "xTool Job" (`Ctrl+Alt+T`, Plugins menu; `appPlugins/ToolXTool.py` with a Qt-free core in `appPlugins/xtool_core/`) that exports a PCB job for an xTool laser plus CNC. From top/bottom copper, legends, outline and drills it writes a folder per board with laser SVGs (one pure colour per operation; bottom side mirrored), legend SVGs, `_marks_drill.nc`, `_drill.nc`, `_drill.drl`, `_outline.nc` (all metric, with alignment pauses at registration marks A and B) and a `_job.txt` with the 8-step double-sided sequence.
+- Guided registration marks: two marks are suggested from the board bounds (or picked on the canvas) and drawn on the canvas; in pin-jig mode they are constrained to a common flip axis. Export stays disabled until they are at least 20 mm apart and the whole mark disc (diameter D) is outside the board. The export warns when a mark is within 1 mm of copper (either side) or its crosshair crosses copper or the board. Pin-jig suggestions use a margin of at least (D + 6) / 2 + 1 mm so the crosshair stays off the board (align by eye: enough for the disc plus 1 mm to clear the corner).
+- `_drill.nc`, `_marks_drill.nc`, `_outline.nc` and the `_drill.drl` copy all use mark-A coordinates (mark A = 0,0). The mark holes are drilled first: `drillcncjob` got a new `-order fwd|none` option (`no` is an alias of `none`; default `fwd`, unchanged; an invalid value is a Tcl error and no object is made) and the export uses `none`. With the diameter sort the end code (spindle stop, end move) was attached to the mark tool, which the exporter still wrote first, so the file stopped the spindle mid-way and ended with it running.
+- Export safety: an export in progress keeps both export buttons disabled whatever is edited meanwhile, so two exports can no longer interleave. All of a board's old files (SVGs, notes, G-Code, .drl) are removed before new ones are written, and if writing fails part way the folder is emptied of that board's files and the message says that none are valid. The `.drl` is written in metric decimal format so coordinates above 99 mm cannot overflow.
+- The panel warns about Excellon slots (not exported) and about preprocessors without a reliable M0 pause; the chosen output folder is remembered; trace lines and pad rings are simplified by 0.002 mm (about 30 % smaller SVGs on a 400-pad test board). `_job.txt` says when no outline G-code was generated.
+- "Export Test Patterns" writes a 100 mm scale check and a 0.1 to 0.4 mm trace-and-gap test; it needs no board, only valid laser/mark settings. Defaults live in new `tools_xtool_*` preferences.
+- The keyboard shortcut help table lists `Ctrl+Alt+T`. Chosen because `Ctrl+Alt+X` is Abort and `Ctrl+Alt+J` is Job Automation.
+- Shortcuts fixed: plugin shortcuts are only menu text, the keys are dispatched in `MainGUI.keyPressEvent()`, which handled only `Ctrl+Alt+X`. `Ctrl+Alt+T` (xTool Job) and the pre-existing `Ctrl+Alt+J` (Job Automation, broken since 8.998.12) now open their plugins.
+- Known issue (pre-existing): with the installed matplotlib the legacy 2D graphics backend fails plotting (`PlotCanvasLegacy.py:1471 'ArtistList' object has no attribute 'clear'`); the default VisPy backend is unaffected.
+
+18.07.2026  (8.998.12 - Job Automation: fixed a keyboard shortcut collision)
+
+- Job Automation: the plugin's `Alt+J` shortcut silently never opened the panel, because it collided with the pre-existing Copper Thieving tool's own `Alt+J` shortcut (appPlugins/ToolCopperThieving.py) - Copper Thieving was registered first and won the ambiguous shortcut every time. Found by launching the freshly built exe and testing Alt+J directly: it opened Copper Thieving instead of Job Automation. Changed Job Automation's shortcut to `Ctrl+Alt+J`, which does not collide with any other plugin shortcut. The plugin remains reachable from the Plugins menu regardless.
+
+18.07.2026  (8.998.11 - Laser: export filename tagged with generation parameters)
+
+- Laser: the default filename offered by "Export for LaserGRBL" is now tagged with the parameters the job was generated with - power, speed, beam width, passes, and pass overlap (when passes > 1) - e.g. "board_laser_P40pct_S900mmmin_B0.09mm_1x.nc". When power is set in LaserGRBL instead of FlatCAM, the tag reads "Pfull" (the file is written at full power) rather than showing the disabled/irrelevant Power % field. Makes it possible to tell two exports of the same board apart by filename alone once several material settings have been tried.
+
+18.07.2026  (8.998.10 - Fixed recurring "dataChanged() invalid index range" warning)
+
+- Core: ObjectCollection.update_view() (used by object rename, plot enable/disable, and every plot refresh - i.e. constantly during normal use) emitted the dataChanged() signal with two null QModelIndex(), which is invalid per the Qt model API (topLeft/bottomRight must be valid indices sharing the same parent) and logged a "dataChanged() called with an invalid index range" warning on every single call. Now emits one valid range per populated object group instead, preserving the same "refresh everything" behaviour without violating the model contract.
+
+18.07.2026  (8.998.9 - Job Automation panel: workflow simplification)
+
+- Job Automation: fixed a real correctness bug where a new plan silently defaulted to MM units regardless of the loaded project's actual units, so an inch board could be built with millimetre-scale step defaults (cut depth, tool diameters) without warning. The Units combo is now synced from the project on every open.
+- Job Automation: "Create Plan from Preset" and "Clear" now ask for confirmation before discarding an existing plan, instead of silently wiping any edits already made to it.
+- Job Automation: collapsed the two "Isolation routing" preset entries (which differed only in whether the Drills/Outline checkboxes were shown) into one - Drills/Outline are simply optional checkboxes now, removing a fake extra decision.
+- Job Automation: Drills is auto-selected when exactly one Excellon is already loaded (Outline can't be safely auto-picked - it's a Gerber object exactly like Top Copper, with no reliable way to tell them apart).
+- Job Automation: the Steps table and the per-step Settings form now live in a persistent, resizable split view directly next to each other, instead of being separated by the whole Quick Start section and step toolbar - tuning a step no longer requires scrolling down and back up repeatedly in the narrow sidebar panel.
+- Job Automation: the "Quick Start" board/preset section now auto-collapses (to a one-line toggle) once a plan exists, freeing vertical space for the table/settings; it re-expands automatically after Clear, or manually via the toggle.
+
+18.07.2026  (8.998.8 - Laser plugin fixes)
+
+- Laser: fixed the laser mode (Dynamic M4 / Constant M3) - and the other preset-owned parameters: power, speed, passes, air assist - being reset to the material preset's values every time the plugin was opened. set_tool_ui() restored the last used values first and then applied the preset on top of them, so a manual choice of Constant (M3) was silently replaced by the preset's Dynamic (M4) and the exported LaserGRBL file was generated in the wrong mode. The preset is now applied first and the last used values are restored after it.
+- Laser: editing a parameter owned by a material preset (power, speed, passes, air assist, laser mode) now switches the preset combo to 'Custom', so the edit is preserved instead of being overwritten the next time the preset is applied.
+
+20.06.2026  (8.998.7 - Job Automation plugin)
+
+- Job Automation: added a new "Job Automation" plugin (Alt+J) that lets you pick Gerber/Excellon files, choose a built-in workflow preset (single-sided isolation, isolation+drill+cutout, NCC ground-plane), build a validated step plan, then execute all compiled Tcl commands in sequence with per-step status feedback (running / done / failed / skipped). The plan can be saved and reloaded as a .FlatJob JSON file. Execution runs on the GUI thread to honour Tcl thread-affinity; a Stop button aborts cleanly after the in-flight step completes. A preferences page (Plugins preferences tab) exposes the "save on finish" option.
+
+=================================================
+
+20.06.2026  (8.998.6 - clean shutdown / process leak)
+
+- Shutdown: fixed FlatCAM_Plus.exe processes (the main app plus its multiprocessing-pool workers) lingering after the window was closed. On quit the app used to recreate the pool during shutdown (whose worker processes and manager threads kept the app alive), it only close()d the pool instead of terminating it, and it waited on worker threads with no timeout so a single stuck task blocked exit forever. The pool is now terminated (not recreated) on quit, pool resets terminate old workers instead of leaking them, and worker-thread shutdown is time-bounded. The app now exits cleanly and its child processes are released.
+
+=================================================
+
+20.06.2026  (8.998.5 - update check fix)
+
+- Check for Updates: fixed the check always reporting "You are running the latest version". It compared the newest release's publish DATE against the build's version_date; since the 8.998.x releases shared a UTC day (and version_date was a day ahead in local time), the build always looked newer than every release. It now compares the release tag version against a precise build version (App.version_str), so newer releases are detected reliably regardless of timezone or same-day releases. NOTE: builds older than 8.998.5 still have the old date-based check and cannot detect this fix on their own - update to 8.998.5 (or newer) once, manually, to get the working updater.
+
+=================================================
+
+20.06.2026  (8.998.4 - plotting, laser, auto-save, UI)
+
+- Plotting: fixed an indefinite hang on "Redrawing all objects...". The VisPy shape-buffer redraw waited on each multiprocessing-pool result with no timeout, so a stalled/dead pool worker (seen on some frozen Windows builds) froze the plot forever with processes never finishing. The wait is now bounded; on timeout the buffer is computed inline and the remaining shapes skip the wait, so a broken pool degrades to inline rendering instead of hanging. (The "3D Compatibility" preference still bypasses the pool entirely.)
+- Laser: the Laser tool now has a Preprocessor selector populated with only the laser preprocessors (GRBL/Marlin laser variants), defaulting to GRBL_laser_air_assist. The generated laser job uses the selected dialect instead of the previously hardcoded GRBL_laser, so non-GRBL laser controllers can be targeted.
+- Auto-save: fixed a bug where a failed/corrupt project open left auto-save disabled for the rest of the session. open_project set block_autosave=True and only reset it on the successful-restore path; the parse failure exits (unopenable file, JSON/LZMA parse error, malformed structure) now re-enable auto-save.
+- Help menu: added "Check for Updates", which checks the project's GitHub releases and offers to open the downloads page if a newer version is available (detection only; it never downloads or installs).
+- UI: every menu, editor-menu and right-click context-menu tooltip is now a structured block (bold title + shortcut, then What / Use / Result) instead of a single line.
+- Geometry object: added a Laser launcher button to the Plugins row (alongside Milling/Paint/NCC).
+
+=================================================
+
 19.06.2026  (auto-save crash recovery)
 
 - Auto-save / crash recovery: the project is now automatically snapshotted to a
