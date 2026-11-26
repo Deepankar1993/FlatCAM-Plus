@@ -567,6 +567,25 @@ class PreferencesUIManager(QtCore.QObject):
             # Job Automation Tool
             "tools_job_auto_save_on_finish": self.ui.plugin_pref_form.tools_job_automation_group.save_on_finish_cb,
 
+            # xTool Job Tool
+            "tools_xtool_line_width": self.ui.plugin_pref_form.tools_xtool_group.lw_entry,
+            "tools_xtool_step": self.ui.plugin_pref_form.tools_xtool_group.step_entry,
+            "tools_xtool_gap": self.ui.plugin_pref_form.tools_xtool_group.gap_entry,
+            "tools_xtool_margin": self.ui.plugin_pref_form.tools_xtool_group.margin_entry,
+            "tools_xtool_mark_dia": self.ui.plugin_pref_form.tools_xtool_group.mark_dia_entry,
+            "tools_xtool_flip_method": self.ui.plugin_pref_form.tools_xtool_group.flip_method_radio,
+            "tools_xtool_flip_dir": self.ui.plugin_pref_form.tools_xtool_group.flip_dir_radio,
+            "tools_xtool_out_dir": self.ui.plugin_pref_form.tools_xtool_group.out_dir_entry,
+            "tools_xtool_drill_z": self.ui.plugin_pref_form.tools_xtool_group.drill_z_entry,
+            "tools_xtool_drill_feed": self.ui.plugin_pref_form.tools_xtool_group.drill_feed_entry,
+            "tools_xtool_spindle": self.ui.plugin_pref_form.tools_xtool_group.spindle_entry,
+            "tools_xtool_outline_z": self.ui.plugin_pref_form.tools_xtool_group.outline_z_entry,
+            "tools_xtool_outline_dpp": self.ui.plugin_pref_form.tools_xtool_group.outline_dpp_entry,
+            "tools_xtool_outline_feed": self.ui.plugin_pref_form.tools_xtool_group.outline_feed_entry,
+            "tools_xtool_outline_tooldia": self.ui.plugin_pref_form.tools_xtool_group.outline_tooldia_entry,
+            "tools_xtool_safe_z": self.ui.plugin_pref_form.tools_xtool_group.safe_z_entry,
+            "tools_xtool_pp": self.ui.plugin_pref_form.tools_xtool_group.pp_cb,
+
             # Calculators Tool
             "tools_calc_vshape_tip_dia": self.ui.plugin_pref_form.tools_calculators_group.tip_dia_entry,
             "tools_calc_vshape_tip_angle": self.ui.plugin_pref_form.tools_calculators_group.tip_angle_entry,

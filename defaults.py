@@ -648,6 +648,25 @@ class AppDefaults:
         "tools_job_auto_save_on_finish": True,
         "tools_job_auto_output_dir": "",
 
+        # xTool Job Tool
+        "tools_xtool_line_width": 0.05,
+        "tools_xtool_step": 0.04,
+        "tools_xtool_gap": 0.25,
+        "tools_xtool_margin": 3.0,
+        "tools_xtool_mark_dia": 3.175,
+        "tools_xtool_flip_method": 'eye',
+        "tools_xtool_flip_dir": 'lr',
+        "tools_xtool_out_dir": '',
+        "tools_xtool_drill_z": -1.8,
+        "tools_xtool_drill_feed": 100.0,
+        "tools_xtool_spindle": 10000,
+        "tools_xtool_outline_z": -0.5,
+        "tools_xtool_outline_dpp": 0.25,
+        "tools_xtool_outline_feed": 150.0,
+        "tools_xtool_outline_tooldia": 0.8,
+        "tools_xtool_safe_z": 2.0,
+        "tools_xtool_pp": 'GRBL_11',
+
         # Calculators Tool
         "tools_calc_vshape_tip_dia": 0.2,
         "tools_calc_vshape_tip_angle": 30,
