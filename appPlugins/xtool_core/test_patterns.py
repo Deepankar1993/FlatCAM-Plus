@@ -6,7 +6,7 @@ from shapely.geometry import LineString, MultiLineString, Point, box
 from shapely.ops import unary_union
 
 from .isolation import classify_copper, pad_rings, trace_lines
-from .job import _frame_ops
+from .job import frame_ops
 from .marks import mark_extent
 from .registration import Registration
 from .settings import COL_LABEL, COL_OUTLINE, COL_PAD, COL_TRACE
@@ -26,14 +26,6 @@ GRID_NAME = 'trace_gap_test.svg'
 NOTES_NAME = 'test_notes.txt'
 
 
-def _ident(g):
-    return g
-
-
-def _ident_pt(p):
-    return p
-
-
 def _bounds(geoms):
     geoms = [g for g in geoms if g is not None and not g.is_empty]
     return tuple(unary_union(geoms).bounds)
@@ -42,7 +34,7 @@ def _bounds(geoms):
 def _finish(ops, content, s):
     """Add the two eye-mode marks and write the SVG. Returns (svg, registration)."""
     reg = Registration.suggest(content, s.margin, 'eye', 'lr')
-    ops = list(ops) + _frame_ops(None, (reg.a, reg.b), s, _ident, _ident_pt)
+    ops = list(ops) + frame_ops(None, (reg.a, reg.b), s)
     minx, miny, maxx, maxy = content
     e = mark_extent(reg.a, s.mark_dia)
     for m in (reg.a, reg.b):
@@ -53,13 +45,13 @@ def _finish(ops, content, s):
 
 def _scale_svg(s):
     size = 100.0
-    lines = [LineString([(0, 0), (size, 0)]), LineString([(0, 0), (0, size)]),
-             box(0, 0, size, size).exterior]
+    # The square's bottom and left edges are the 100 mm axes; ticks sit on those edges.
+    lines = [LineString(box(0, 0, size, size).exterior.coords)]
     for i in range(1, 10):
         t = i * 10.0
         lines.append(LineString([(t, 0), (t, 2.0)]))
         lines.append(LineString([(0, t), (2.0, t)]))
-    scale = MultiLineString([g for g in lines])
+    scale = MultiLineString(lines)
     label = text_to_polygons('100mm', 3.0, (size / 2 - 7.5, -6.0))
     ops = [SvgOp('op-scale', COL_OUTLINE, scale, 'stroke', s.line_width),
            SvgOp('op-label', COL_LABEL, label, 'fill')]

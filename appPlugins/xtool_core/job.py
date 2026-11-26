@@ -122,7 +122,10 @@ def _outline_polygon(outline):
     return unary_union(found) if found else None
 
 
-def _frame_ops(outline, marks, s, mirror, mirror_pt):
+def frame_ops(outline, marks, s, mirror=None, mirror_pt=None):
+    """Outline (if any) plus mark ring/cross ops; mirror callables default to identity."""
+    mirror = mirror or (lambda g: g)
+    mirror_pt = mirror_pt or (lambda p: Mark(*p))
     ops = []
     if _nonempty(outline):
         ops.append(SvgOp('op-outline', COL_OUTLINE, mirror(outline), 'stroke', s.line_width))
@@ -140,7 +143,7 @@ def _side_ops(tools, outline, marks, s, mirror, mirror_pt):
     parts = classify_copper(tools)
     ops = [SvgOp('op-pad', COL_PAD, mirror(pad_rings(parts, s)), 'fill'),
            SvgOp('op-trace', COL_TRACE, mirror(trace_lines(parts, s)), 'stroke', s.line_width)]
-    ops.extend(_frame_ops(outline, marks, s, mirror, mirror_pt))
+    ops.extend(frame_ops(outline, marks, s, mirror, mirror_pt))
     return ops, parts
 
 
@@ -284,7 +287,7 @@ def build_job(inp, s, reg, version):
     has_top_legend = _nonempty(inp.top_legend)
     if has_top_legend:
         lops = [SvgOp('op-legend', COL_LEGEND, inp.top_legend, 'fill')]
-        lops += _frame_ops(inp.outline, marks, s, ident, ident_pt)
+        lops += frame_ops(inp.outline, marks, s, ident, ident_pt)
         files['%s_%s' % (board, SUFFIX_TOP_LEGEND)] = write_svg(lops, top_frame)
 
     double = inp.bottom_copper is not None
@@ -301,7 +304,7 @@ def build_job(inp, s, reg, version):
                            'n_region_pads': parts.n_region_pads}
     if has_bottom_legend:
         lops = [SvgOp('op-legend', COL_LEGEND, reg.mirror_geom(inp.bottom_legend), 'fill')]
-        lops += _frame_ops(inp.outline, marks, s, reg.mirror_geom, reg.mirror_point)
+        lops += frame_ops(inp.outline, marks, s, reg.mirror_geom, reg.mirror_point)
         files['%s_%s' % (board, SUFFIX_BOTTOM_LEGEND)] = write_svg(lops, bottom_frame)
 
     files['%s_%s' % (board, SUFFIX_JOB)] = _notes(
