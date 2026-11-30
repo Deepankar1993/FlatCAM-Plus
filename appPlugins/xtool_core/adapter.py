@@ -5,7 +5,7 @@ import re
 
 from shapely.affinity import scale
 
-from .marks import mark_cross, mark_ring
+from .marks import mark_burn, mark_cross, mark_ring
 
 NONE_LABEL = '(none)'
 
@@ -116,10 +116,13 @@ def tools_to_mm(tools, factor):
     return out
 
 
-def mark_draw_shapes(mark, dia_mm, factor):
-    """(ring, [cross segments]) for canvas drawing, built in mm then scaled to app units
-    (``factor`` = mm per app unit). Segments are separate LineStrings because the legacy
-    matplotlib collection cannot iterate Shapely 2 multi-geometries."""
-    ring = geom_to_mm(mark_ring(mark, dia_mm), 1.0 / factor)
-    cross = geom_to_mm(mark_cross(mark, dia_mm), 1.0 / factor)
+def mark_draw_shapes(mark, size_mm, factor):
+    """(burned area, [cross segments]) for canvas drawing, built in mm then scaled to app
+    units (``factor`` = mm per app unit). ``size_mm``: (drill, ring, keep-out) or a bare
+    drill diameter. Segments are separate LineStrings because the legacy matplotlib
+    collection cannot iterate Shapely 2 multi-geometries."""
+    if not isinstance(size_mm, (tuple, list)):
+        size_mm = (size_mm, 0.3, 0.5)
+    ring = geom_to_mm(mark_burn(mark, *size_mm), 1.0 / factor)
+    cross = geom_to_mm(mark_cross(mark, *size_mm), 1.0 / factor)
     return ring, list(getattr(cross, 'geoms', [cross]))

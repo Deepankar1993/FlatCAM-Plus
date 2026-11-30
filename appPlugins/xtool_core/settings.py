@@ -2,6 +2,8 @@
 import math
 from dataclasses import dataclass
 
+from .marks import MIN_SAFE_DRILL, MIN_SAFE_RING
+
 COL_PAD = '#FF0000'
 COL_TRACE = '#0000FF'
 COL_OUTLINE = '#00FF00'
@@ -20,7 +22,10 @@ class XToolSettings:
     step: float = 0.04
     gap: float = 0.25
     margin: float = 3.0
-    mark_dia: float = 3.175
+    mark_dia: float = 0.8          # mark drill diameter, mm
+    mark_ring: float = 0.3         # copper ring width around the mark hole, mm
+    mark_keepout: float = 0.5      # bare keep-out beyond the ring, mm
+    mark_place: str = 'inside'     # 'outside' | 'inside' (automatic) | 'manual'
     flip_method: str = 'eye'
     flip_dir: str = 'lr'
     # score (trace) lines are moved this much further from the copper (laser kerf), mm
@@ -54,4 +59,22 @@ class XToolSettings:
             problems.append(('error', 'Gap must not be smaller than the line width.'))
         elif not (0.20 <= self.gap <= 0.30):
             problems.append(('warning', 'Gap is outside the recommended 0.20-0.30 mm range.'))
+        problems += self.mark_size_problems()
         return problems
+
+    def mark_size_problems(self):
+        """(severity, message) problems of the registration mark size alone."""
+        out = []
+        if self.mark_dia <= 0:
+            out.append(('error', 'Mark drill must be greater than zero.'))
+        elif self.mark_dia < MIN_SAFE_DRILL:
+            out.append(('warning', 'Mark drill %g mm is under %g mm: fine as a visual mark, but '
+                        'alignment pins that thin can bend.' % (self.mark_dia, MIN_SAFE_DRILL)))
+        if self.mark_ring <= 0:
+            out.append(('error', 'Mark copper ring must be greater than zero.'))
+        elif self.mark_ring < MIN_SAFE_RING:
+            out.append(('warning', 'Mark copper ring %g mm is under %g mm: etching may eat it '
+                        'away.' % (self.mark_ring, MIN_SAFE_RING)))
+        if self.mark_keepout < 0:
+            out.append(('error', 'Mark keep-out must not be negative.'))
+        return out

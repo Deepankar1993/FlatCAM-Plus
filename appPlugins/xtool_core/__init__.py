@@ -1,18 +1,20 @@
 """GUI-free core for the xTool job export plugin (stdlib + shapely only)."""
 from .settings import (COL_PAD, COL_TRACE, COL_OUTLINE, COL_MARK_RING,
                        COL_LEGEND, COL_LABEL, MARK_DIA_CHOICES, XToolSettings)
-from .registration import Mark, Registration
+from .registration import Mark, Registration, MarkSize, MARK_NAMES
 from .isolation import CopperParts, classify_copper, pad_rings, trace_lines
 
 __all__ = ['COL_PAD', 'COL_TRACE', 'COL_OUTLINE', 'COL_MARK_RING',
            'COL_LEGEND', 'COL_LABEL', 'MARK_DIA_CHOICES', 'XToolSettings',
            'Mark', 'Registration', 'CopperParts', 'classify_copper', 'pad_rings',
-           'trace_lines']
-from .marks import mark_ring, mark_cross, mark_extent, mark_outer_radius, MARK_RING_WIDTH
+           'trace_lines', 'MarkSize', 'MARK_NAMES']
+from .marks import (mark_ring, mark_burn, mark_cross, mark_extent, mark_outer_radius,
+                    DEFAULT_MARK_DRILL, DEFAULT_MARK_RING, DEFAULT_MARK_KEEPOUT)
 from .svg_writer import SvgOp, write_svg
 from .stroke_font import text_to_polygons
 
-__all__ += ['mark_ring', 'mark_cross', 'mark_extent', 'mark_outer_radius', 'MARK_RING_WIDTH', 'SvgOp', 'write_svg',
+__all__ += ['mark_ring', 'mark_burn', 'mark_cross', 'mark_extent', 'mark_outer_radius',
+            'DEFAULT_MARK_DRILL', 'DEFAULT_MARK_RING', 'DEFAULT_MARK_KEEPOUT', 'SvgOp', 'write_svg',
             'text_to_polygons']
 
 from .job import (BoardInput, JobResult, build_job, alignment_preamble, sanitise_name,

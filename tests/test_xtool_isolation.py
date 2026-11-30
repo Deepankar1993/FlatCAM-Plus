@@ -142,6 +142,52 @@ def test_edge_band_clears_void_between_traces_inside_pour():
     assert not band.intersects(box(10.5, 14.6, 29.5, 15.4))
 
 
+def _teardrop(pad, angle_deg, pad_r=0.8, length=2.5, track_w=0.3):
+    """KiCad-style teardrop region: from almost the pad width at the pad centre down to the
+    track width ``length`` along the track."""
+    a = math.radians(angle_deg)
+    ux, uy = math.cos(a), math.sin(a)
+    nx, ny = -uy, ux
+    w0, w1 = pad_r * 0.875, track_w / 2
+    x, y = pad
+    return Polygon([(x + nx * w0, y + ny * w0),
+                    (x + ux * length + nx * w1, y + uy * length + ny * w1),
+                    (x + ux * length - nx * w1, y + uy * length - ny * w1),
+                    (x - nx * w0, y - ny * w0)])
+
+
+def test_teardrops_merge_with_pad_and_track():
+    # three pads with tracks leaving at 0, 45 and 120 degrees, each with a teardrop region
+    # (G36/G37: aperture type 'REG', as FlatCAM's Gerber parser stores KiCad teardrops)
+    pads, tracks, drops = [], [], []
+    for (x, y), ang in (((10, 10), 0), ((20, 20), 45), ((40, 12), 120)):
+        c = Point(x, y)
+        pads.append({'solid': c.buffer(0.8), 'follow': c})
+        a = math.radians(ang)
+        ls = LineString([(x, y), (x + 8 * math.cos(a), y + 8 * math.sin(a))])
+        tracks.append({'solid': ls.buffer(0.15), 'follow': ls})
+        td = _teardrop((x, y), ang)
+        drops.append({'solid': td, 'follow': td.exterior})
+    tools = {'10': {'type': 'C', 'geometry': pads}, '11': {'type': 'C', 'geometry': tracks},
+             '0': {'type': 'REG', 'geometry': drops}}
+    parts = classify_copper(tools)
+    s = XToolSettings()
+    for d in drops:                                    # the teardrops are part of the copper
+        assert parts.copper.contains(d['solid'].buffer(-1e-6))
+    burned = pad_rings(parts, s).union(trace_lines(parts, s).buffer(s.line_width / 2))
+    # no pad ring or score line cuts into the copper (teardrops included) ...
+    assert burned.intersection(parts.copper.buffer(-1e-3)).area < 1e-9
+    # ... so across the neck the copper is never narrower than the track
+    for (x, y), ang in (((10, 10), 0), ((20, 20), 45), ((40, 12), 120)):
+        a = math.radians(ang)
+        ux, uy, nx, ny = math.cos(a), math.sin(a), -math.sin(a), math.cos(a)
+        for t in (0.9, 1.2, 1.6, 2.0, 2.4, 2.8, 4.0):
+            px, py = x + ux * t, y + uy * t
+            cut = LineString([(px - 2 * nx, py - 2 * ny), (px + 2 * nx, py + 2 * ny)])
+            w = cut.intersection(parts.copper).difference(burned).length
+            assert w >= 0.3 - 1e-6, ((x, y), ang, t, w)
+
+
 def test_pad_ring_subtracts_overlapping_trace():
     p = classify_copper(TOOLS_PAD_ON_TRACE)
     r = pad_rings(p, XToolSettings())

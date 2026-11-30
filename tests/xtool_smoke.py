@@ -18,6 +18,7 @@ Exits via os._exit so no "Save changes?" dialog appears.
 """
 
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -161,18 +162,26 @@ def run_tests(app_qt, fc, out_dir):
     tool.ui.name_entry.set_value("smoke board")
     # square.gbr is an 8 mm square: a wide margin keeps the marks >= 20 mm apart
     tool.ui.margin_entry.set_value(8.0)
-    # no room inside an 8 mm board: 'Inside if room' must fall back to outside marks, which
-    # cannot be exported while an outline is selected (the SVG frame is the board outline)
+    # no room inside an 8 mm board: inside placement stops and says so (no fallback)
     tool.ui.mark_place_radio.set_value('inside')
+    for key in 'abcd':
+        tool._write_mark(key, None)
     tool.on_suggest_marks()
     _pump(app_qt)
-    r_in = tool.registration_from_ui()
+    status = tool.ui.status_label.text()
+    record("inside_small_board_refused", tool.registration_from_ui() is None
+           and 'at least 3' in status and not tool.ui.export_button.isEnabled(), status[:160])
+    # outside placement on the small board: four lopsided marks beyond the outline, exportable
+    tool.ui.mark_place_radio.set_value('outside')
+    tool.on_suggest_marks()
+    _pump(app_qt)
+    r_out = tool.registration_from_ui()
     bx = tool._board_info()[0]
-    record("inside_falls_back_outside_on_small_board",
-           r_in is not None and all(not (bx[0] < m.x < bx[2] and bx[1] < m.y < bx[3]) for m in (r_in.a, r_in.b)),
-           str(r_in))
-    record("outside_marks_with_outline_block_export", not tool.ui.export_button.isEnabled(),
-           tool.ui.status_label.text()[:120])
+    record("outside_four_marks_off_board", r_out is not None and len(r_out.marks) == 4
+           and all(not (bx[0] < m.x < bx[2] and bx[1] < m.y < bx[3]) for m in r_out.marks), str(r_out))
+    record("outside_marks_export_enabled", tool.ui.export_button.isEnabled(),
+           tool.ui.status_label.text()[:160])
+    tool.ui.mark_place_radio.set_value('inside')
     # the 40 mm board: inside marks, as far apart as the board allows
     tool.ui.top_copper_combo.set_value("sq_top")
     tool.ui.outline_combo.set_value("sq_edge")
@@ -481,17 +490,18 @@ def run_tests(app_qt, fc, out_dir):
         outl = open(os.path.join(inch_dir, "smoke_inch_outline.nc"), encoding="utf-8").read()
         b = "X%.4f Y%.4f" % (reg_in.b.x - reg_in.a.x, reg_in.b.y - reg_in.a.y)
         # outline 1..41 in -> 25.4..1041.4 mm, copper ring 0.2 in (5.08 mm) wide on it; inside
-        # marks keep ring radius 2.0875 + 1 mm (less 0.05 slack) off the copper: A = 31.0,
-        # B = 1035.8 -> B - A = 1004.8
-        record("inch_mark_B_in_mm", b == "X1004.8000 Y1004.8000" and b in drill and b in outl, b)
+        # marks keep the mark + keep-out (radius 1.2) plus the 0.25 mm gap (less 0.05 slack) off
+        # the copper: A = 25.4 + 5.08 + 1.4 + 0.02 inset, rounded -> 30.55 ... B - A = 1005.7
+        record("inch_mark_B_in_mm", b == "X1005.7000 Y1005.7000" and b in drill and b in outl, b)
         record("inch_gcode_G21", "G21" in drill and "G21" in outl and "G20" not in drill + outl, "")
         record("inch_drill_feed_mm", "F100.00" in drill and "Z-1.8000" in drill, "")
         record("inch_drill_single_plunge", drill.count("G01 Z-") == drill.count("G01 Z-1.8000"), "")
         record("inch_toolchange_z_mm", "(Z Toolchange: 381" in drill, "15 in -> 381 mm")
         record("inch_outline_feeds_mm", "F150.00" in outl and "F100.00" in outl and "Z-0.2500" in outl
                and "Z-0.5000" in outl, "feed 150, plunge 100 (drill feed), dpp 0.25 mm")
-        # outline 25.4..1041.4 mm, minus A (31.0), offset 0.4 mm outward -> -6.0 .. 1010.8
-        record("inch_outline_coords_mm", "X-6.0000" in outl and "X1010.8000" in outl, "")
+        # outline 25.4..1041.4 mm, minus A (30.55), offset 0.4 mm outward -> -5.55 .. 1011.25
+        record("inch_outline_coords_mm", "X-5.5500" in outl and "X1011.2500" in outl,
+               ' '.join(sorted(set(re.findall(r'X-?[\d.]+', outl)))[:6]))
         left = [n for n in fc.collection.get_names() if n.startswith("_xtool_tmp_")]
         record("no_temp_objects_left_inch", not left, str(left))
         # the 40 inch board has free space: 'Inside if room' puts both marks inside, clear to export

@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.join(_ROOT, "appPlugins"))
 
 from shapely.geometry import box, LineString, Point
 
-from xtool_core import (Mark, SvgOp, write_svg, mark_ring, mark_cross, mark_extent,
+from xtool_core import (Mark, SvgOp, write_svg, mark_ring, mark_burn, mark_cross, mark_extent,
                         text_to_polygons, COL_OUTLINE, COL_TRACE, COL_PAD,
                         COL_MARK_RING, COL_LABEL)
 
@@ -18,8 +18,8 @@ FRAME = (-5, -5, 75, 55)
 SAMPLE_OPS = [
     SvgOp('op-outline', COL_OUTLINE, box(0, 0, 70, 50).exterior, 'stroke', 0.05),
     SvgOp('op-trace', COL_TRACE, LineString([(1, 1), (20, 1.5e-7)]), 'stroke', 0.05),
-    SvgOp('op-pad', COL_PAD, mark_ring(Mark(5, 5), 3.175), 'fill'),
-    SvgOp('op-mark-ring', COL_MARK_RING, mark_ring(Mark(9, 9), 3.175), 'fill'),
+    SvgOp('op-pad', COL_PAD, mark_ring(Mark(5, 5), 3.175, 0.5), 'fill'),
+    SvgOp('op-mark-ring', COL_MARK_RING, mark_ring(Mark(9, 9), 3.175, 0.5), 'fill'),
     SvgOp('op-label', COL_LABEL, text_to_polygons('W0.10', 2.0, (0, 0)), 'fill'),
 ]
 
@@ -45,21 +45,27 @@ def test_y_flip_in_coordinates():
 
 
 def test_fill_op_uses_evenodd_and_no_stroke():
-    svg = write_svg([SvgOp('op-pad', COL_PAD, mark_ring(Mark(5, 5), 3.175), 'fill')], (0, 0, 10, 10))
+    svg = write_svg([SvgOp('op-pad', COL_PAD, mark_ring(Mark(5, 5), 3.175, 0.5), 'fill')], (0, 0, 10, 10))
     assert 'fill-rule="evenodd"' in svg and 'fill="#FF0000"' in svg and 'stroke="none"' in svg
 
 
 def test_mark_ring_dimensions():
-    r = mark_ring(Mark(0, 0), 3.175)
-    assert abs(r.area - math.pi * ((4.175 / 2) ** 2 - (3.175 / 2) ** 2)) < 0.02
+    # defaults: 0.8 mm drill, 0.3 mm copper ring (1.4 mm across), 0.5 mm keep-out
+    r = mark_ring(Mark(0, 0), 0.8)
+    assert abs(r.area - math.pi * (0.7 ** 2 - 0.4 ** 2)) < 0.005
+    burn = mark_burn(Mark(0, 0), 0.8)
+    assert abs(burn.area - math.pi * (0.4 ** 2 + 1.2 ** 2 - 0.7 ** 2)) < 0.01
+    assert not burn.intersects(r.buffer(-1e-3))              # the copper ring is never burned
+    assert burn.contains(Point(0, 0)) and burn.contains(Point(1.0, 0))
+    assert abs(mark_extent(Mark(0, 0), 0.8) - 1.2) < 1e-12
+    # any size works (no fixed limits): a 3 mm pin mark
+    assert abs(mark_extent(Mark(0, 0), 3.0, 0.5, 1.0) - 3.0) < 1e-12
 
 
 def test_mark_cross_gap_in_centre():
-    c = mark_cross(Mark(0, 0), 3.175)
-    assert c.intersection(Point(0, 0).buffer(4.175 / 2 - 1e-6)).length < 1e-9
-    assert abs(c.length - 2 * ((3.175 + 6) - 4.175)) < 0.01
-    # the files draw no crosshair: a mark's extent is its ring (D / 2 + 0.5)
-    assert abs(mark_extent(Mark(0, 0), 3.175) - (3.175 / 2 + 0.5)) < 1e-12
+    c = mark_cross(Mark(0, 0), 0.8)
+    assert c.intersection(Point(0, 0).buffer(1.2 - 1e-6)).length < 1e-9
+    assert abs(c.length - 4 * 2.0) < 0.01
 
 
 def test_repeated_points_removed():
