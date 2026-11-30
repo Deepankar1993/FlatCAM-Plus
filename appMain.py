@@ -2195,7 +2195,7 @@ class App(QtCore.QObject):
         self.ui.distance_btn.triggered.connect(lambda: self.distance_tool.run(toggle=True))
         # self.ui.distance_min_btn.triggered.connect(lambda: self.distance_min_tool.run(toggle=True))
         self.ui.origin_btn.triggered.connect(self.on_set_origin)
-        # self.ui.move2origin_btn.triggered.connect(self.on_move2origin)
+        self.ui.move2origin_btn.triggered.connect(lambda: self.on_move2origin())
         # self.ui.center_in_origin_btn.triggered.connect(self.on_custom_origin)
 
         self.ui.jmp_btn.triggered.connect(self.on_jump_to)

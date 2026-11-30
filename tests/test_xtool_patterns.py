@@ -1,4 +1,5 @@
 """Headless unit tests for xtool_core test patterns."""
+import math
 import os
 import re
 import sys
@@ -57,11 +58,32 @@ def test_trace_gap_grid_values():
 
 def test_patterns_have_marks():
     out = build_test_patterns(XToolSettings())
-    assert sorted(out) == ['scale_check_100mm.svg', 'test_notes.txt', 'trace_gap_test.svg']
+    assert sorted(out) == ['corner_test.svg', 'scale_check_100mm.svg', 'test_notes.txt',
+                           'trace_gap_test.svg']
     for n, c in out.items():
         if n.endswith('.svg'):
-            assert 'op-mark-ring' in c and 'op-mark-cross' in c
+            assert 'op-mark-ring' in c and 'op-mark-cross' not in c      # rings only
             ET.fromstring(c)
+
+
+def test_corner_pattern():
+    from shapely.geometry import Point
+    from xtool_core.test_patterns import corner_tracks, zigzag, CORNER_ANGLES
+    for angle in CORNER_ANGLES:
+        z = list(zigzag(angle).coords)
+        for a, b, c in zip(z, z[1:], z[2:]):               # interior angle at every corner
+            v1 = (a[0] - b[0], a[1] - b[1])
+            v2 = (c[0] - b[0], c[1] - b[1])
+            cos = (v1[0] * v2[0] + v1[1] * v2[1]) / (math.hypot(*v1) * math.hypot(*v2))
+            assert abs(math.degrees(math.acos(cos)) - angle) < 1e-6, angle
+        tracks = [t.buffer(0.2) for t in corner_tracks(angle)]
+        for t1, t2 in zip(tracks, tracks[1:]):              # 0.4 mm tracks, 0.3 mm copper gap
+            assert abs(t1.distance(t2) - 0.3) < 0.01, (angle, t1.distance(t2))
+    out = build_test_patterns(XToolSettings())
+    svg = out['corner_test.svg']
+    assert 'id="op-trace"' in svg and 'id="op-label"' in svg
+    notes = out['test_notes.txt']
+    assert 'corner_test.svg' in notes and '40 / 50 / 60' in notes
 
 
 def test_trace_gap_svg_is_small():

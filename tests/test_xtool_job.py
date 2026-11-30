@@ -18,7 +18,8 @@ from xtool_core import XToolSettings, Registration, Mark
 from xtool_core.job import (BoardInput, build_job, alignment_preamble, sanitise_name,
                             job_files_for, stale_files, board_bounds)
 
-REG = Registration((-3, -3), (73, 53), 'eye', 'lr')
+# marks inside the board (the SVG frame is the board outline); flip line x = 35
+REG = Registration((5, 5), (65, 45), 'eye', 'lr')
 
 _FLASH = {'solid': Point(10, 10).buffer(0.8), 'follow': Point(10, 10)}
 _LS = LineString([(15, 10), (50, 10)])
@@ -71,15 +72,15 @@ def svg_has_mark_at(svg, board_xy, frame, tol=0.01):
 
 def test_single_sided_file_set():
     r = build_job(INPUT_TOP_ONLY, XToolSettings(), REG, '8.998.13')
-    assert set(r.files) == {'demo_top_laser.svg', 'demo_job.txt'}
+    assert set(r.files) == {'demo_F_Cu_laser.svg', 'demo_job.txt'}
 
 
 def test_double_sided_bottom_is_mirrored_with_marks():
     r = build_job(INPUT_DOUBLE, XToolSettings(), REG, 'v')
-    assert 'demo_bottom_laser.svg' in r.files
-    assert svg_has_mark_at(r.files['demo_bottom_laser.svg'], board_xy=(73, -3),
+    assert 'demo_B_Cu_laser.svg' in r.files
+    assert svg_has_mark_at(r.files['demo_B_Cu_laser.svg'], board_xy=(65, 5),
                            frame=r.stats['bottom_frame'])
-    assert svg_has_mark_at(r.files['demo_top_laser.svg'], board_xy=(-3, -3),
+    assert svg_has_mark_at(r.files['demo_F_Cu_laser.svg'], board_xy=(5, 5),
                            frame=r.stats['top_frame'])
 
 
@@ -89,20 +90,161 @@ def test_every_svg_has_mark_and_outline_layers():
     for n, c in r.files.items():
         if n.endswith('.svg'):
             n_svg += 1
-            assert 'id="op-mark-ring"' in c and 'id="op-mark-cross"' in c and 'id="op-outline"' in c
+            assert 'id="op-mark-ring"' in c and 'id="op-outline"' in c
+            assert 'op-mark-cross' not in c and '#FFFF00' not in c        # rings only
     assert n_svg == 4
 
 
 def test_legend_has_no_copper_layers():
-    c = build_job(INPUT_DOUBLE_WITH_LEGENDS, XToolSettings(), REG, 'v').files['demo_top_legend.svg']
+    c = build_job(INPUT_DOUBLE_WITH_LEGENDS, XToolSettings(), REG, 'v').files['demo_F_Silkscreen_legend.svg']
     assert 'id="op-legend"' in c and 'op-pad' not in c and 'op-trace' not in c
 
 
 def test_top_svgs_share_frame():
     r = build_job(INPUT_DOUBLE_WITH_LEGENDS, XToolSettings(), REG, 'v')
     vb = lambda n: ET.fromstring(r.files[n]).get('viewBox')
-    assert vb('demo_top_laser.svg') == vb('demo_top_legend.svg')
-    assert vb('demo_bottom_laser.svg') == vb('demo_bottom_legend.svg')
+    assert vb('demo_F_Cu_laser.svg') == vb('demo_F_Silkscreen_legend.svg')
+    assert vb('demo_B_Cu_laser.svg') == vb('demo_B_Silkscreen_legend.svg')
+
+
+def test_svg_frame_is_board_outline():
+    r = build_job(INPUT_DOUBLE_WITH_LEGENDS, XToolSettings(), REG, 'v')
+    assert r.stats['top_frame'] == (0, 0, 70, 50) and r.stats['bottom_frame'] == (0, 0, 70, 50)
+    for n, c in r.files.items():
+        if n.endswith('.svg'):
+            root = ET.fromstring(c)
+            assert root.get('viewBox') == '0 0 70.0000 50.0000', n
+            assert root.get('width') == '70.0000mm' and root.get('height') == '50.0000mm', n
+
+
+def test_files_named_by_kicad_layer_with_mirror_state_in_notes():
+    r = build_job(INPUT_DOUBLE_WITH_LEGENDS, XToolSettings(), REG, 'v')
+    assert set(r.files) == {'demo_F_Cu_laser.svg', 'demo_B_Cu_laser.svg', 'demo_job.txt',
+                            'demo_F_Silkscreen_legend.svg', 'demo_B_Silkscreen_legend.svg'}
+    t = r.files['demo_job.txt']
+    assert 'demo_F_Cu_laser.svg: layer F_Cu, not mirrored' in t
+    assert 'demo_B_Cu_laser.svg: layer B_Cu, MIRRORED' in t
+    assert 'demo_F_Silkscreen_legend.svg: layer F_Silkscreen, not mirrored' in t
+    assert 'demo_B_Silkscreen_legend.svg: layer B_Silkscreen, MIRRORED' in t
+
+
+def test_notes_laser_settings_and_colours():
+    t = build_job(INPUT_TOP_ONLY, XToolSettings(), REG, 'v').files['demo_job.txt']
+    assert '____' not in t and '#FFFF00' not in t and 'crosshair' not in t.lower()
+    assert 'Engrave (fill): speed 600 mm/s, power 90 %' in t
+    assert 'Score (line): speed 590 mm/s, power 85-90 %' in t
+    assert 'Minimum power: test 40 / 50 / 60 %' in t and 'corner' in t
+    assert 'outline -> ignore' in t and 'cut guide' in t
+    assert 'Kerf offset: 0.02 mm' in t
+    assert 'layers (#00FF00, #FF00FF)' in build_job(INPUT_DOUBLE_WITH_LEGENDS, XToolSettings(),
+                                                    REG, 'v').files['demo_job.txt']
+    s = XToolSettings(engrave_speed=500, engrave_power=80, score_speed=400, score_power_min=88,
+                      score_power_max=88)
+    t = build_job(INPUT_TOP_ONLY, s, REG, 'v').files['demo_job.txt']
+    assert 'speed 500 mm/s, power 80 %' in t and 'speed 400 mm/s, power 88 %' in t
+
+
+def svg_has_circle_near(svg, x_svg, op='op-mask-open', r=0.9, tol=0.02):
+    """True when ``op`` has a closed path whose x extent is x_svg +- r."""
+    root = ET.fromstring(svg)
+    for g in root.iter('{http://www.w3.org/2000/svg}g'):
+        if g.get('id') != op:
+            continue
+        for p in g.iter('{http://www.w3.org/2000/svg}path'):
+            for sub in p.get('d').split('M')[1:]:
+                xs = [float(pair.split()[0]) for pair in sub.rstrip('Z').split('L')]
+                if abs(min(xs) - (x_svg - r)) < tol and abs(max(xs) - (x_svg + r)) < tol:
+                    return True
+    return False
+
+
+def test_mask_removal_svgs_engrave_pad_openings():
+    pad = Point(10, 10).buffer(0.9)
+    smd = box(40, 30, 42, 31)
+    r = build_job(_inp(top_mask=pad.union(smd), top_paste=smd, bottom_mask=pad),
+                  XToolSettings(), REG, 'v')
+    for name in ('demo_F_Mask_mask_removal.svg', 'demo_F_Paste_mask_removal.svg',
+                 'demo_B_Mask_mask_removal.svg'):
+        root = ET.fromstring(r.files[name])
+        g = [e for e in root.iter('{http://www.w3.org/2000/svg}g') if e.get('id') == 'op-mask-open']
+        assert g and g[0].get('fill') == '#FF8000', name
+        assert 'op-mark-ring' in r.files[name], name                    # aligned on the marks
+    assert 'demo_B_Paste_mask_removal.svg' not in r.files               # no geometry, no file
+    notes = r.files['demo_job.txt']
+    assert 'demo_B_Mask_mask_removal.svg: layer B_Mask, MIRRORED' in notes
+    assert 'demo_F_Paste_mask_removal.svg: layer F_Paste, not mirrored' in notes
+    assert 'Solder mask' in notes and '#FF8000' in notes
+    # the bottom mask file is mirrored about the flip line (x = 35): pad x = 10 -> x = 60
+    assert r.stats['bottom_frame'] is not None
+    assert svg_has_circle_near(r.files['demo_B_Mask_mask_removal.svg'], 60 - r.stats['bottom_frame'][0])
+    exp = job_files_for('demo', False, False, False,
+                        mask_layers=('top_mask', 'top_paste', 'bottom_mask'))
+    assert {'demo_F_Mask_mask_removal.svg', 'demo_F_Paste_mask_removal.svg',
+            'demo_B_Mask_mask_removal.svg'} <= exp
+    assert set(r.files) - {'demo_job.txt'} <= exp
+
+
+def test_drill_centre_dots_svg():
+    r = build_job(_inp(drills=[(0.8, [Mark(20, 30), Mark(25, 30)]), (0.5, [Mark(40, 40)])]),
+                  XToolSettings(), REG, 'v')
+    svg = r.files['demo_Drill_centres.svg']
+    root = ET.fromstring(svg)
+    g = [e for e in root.iter('{http://www.w3.org/2000/svg}g') if e.get('id') == 'op-drill-centre']
+    assert g and g[0].get('fill') == '#8000FF'
+    d = g[0].find('{http://www.w3.org/2000/svg}path').get('d')
+    assert d.count('M') == 3                                    # one dot per hole
+    frame = r.stats['top_frame']
+    # 0.4 mm dot on the 0.8 mm holes, 0.25 mm (half the hole) on the 0.5 mm hole
+    assert svg_has_circle_near(svg, 20 - frame[0], op='op-drill-centre', r=0.2)
+    assert svg_has_circle_near(svg, 40 - frame[0], op='op-drill-centre', r=0.125)
+    assert 'op-mark-ring' in svg
+    assert 'Drill guides' in r.files['demo_job.txt']
+    assert 'demo_Drill_centres.svg' in job_files_for('demo', False, False, False, has_drills=True)
+    assert 'demo_Drill_centres.svg' not in build_job(INPUT_TOP_ONLY, XToolSettings(), REG, 'v').files
+
+
+def test_edge_band_from_pour_to_outline():
+    from shapely.geometry import Polygon
+    pour = box(0.5, 0.5, 69.5, 49.5).difference(box(8, 7, 52, 13))      # ground fill
+    for c in ((5, 5), (65, 45)):                                       # mark keep-outs
+        pour = pour.difference(Point(c).buffer(3.0875 + 0.3, 32))
+    tools = dict(COPPER)
+    tools['R'] = {'type': 'REG', 'geometry': [{'solid': pour, 'follow': pour.exterior}]}
+    r = build_job(_inp(top_copper=tools, bottom_copper=tools), XToolSettings(), REG, 'v')
+    for name in ('demo_F_Cu_laser.svg', 'demo_B_Cu_laser.svg'):
+        root = ET.fromstring(r.files[name])
+        g = [e for e in root.iter('{http://www.w3.org/2000/svg}g') if e.get('id') == 'op-edge-band']
+        assert g and g[0].get('fill') == '#FF0000', name
+    assert r.stats['top']['edge_band'] and 'Top yes, Bottom yes' in r.files['demo_job.txt']
+    # no pour: no band
+    r = build_job(INPUT_TOP_ONLY, XToolSettings(), REG, 'v')
+    assert 'op-edge-band' not in r.files['demo_F_Cu_laser.svg']
+    assert 'Top no (no copper pour)' in r.files['demo_job.txt']
+
+
+def test_svg_paths_have_no_repeated_points():
+    r = build_job(INPUT_DOUBLE_WITH_LEGENDS, XToolSettings(), REG, 'v')
+    for n, c in r.files.items():
+        if not n.endswith('.svg'):
+            continue
+        for e in ET.fromstring(c).iter('{http://www.w3.org/2000/svg}path'):
+            for sub in e.get('d').split('M')[1:]:
+                pts = [q for q in sub.replace('Z', '').split('L') if q]
+                assert all(a != b for a, b in zip(pts, pts[1:])), n
+
+
+def test_score_lines_kept_apart():
+    from xtool_core.isolation import MIN_SCORE_SPACING, classify_copper
+    from xtool_core.job import simplified_lines
+    # two traces 0.3 mm apart: their isolation lines meet in the gap
+    a, b = LineString([(0, 0), (10, 0)]), LineString([(0, 0.7), (10, 0.7)])
+    tools = {'11': {'type': 'C', 'geometry': [{'solid': a.buffer(0.2), 'follow': a},
+                                              {'solid': b.buffer(0.2), 'follow': b}]}}
+    lines = list(simplified_lines(classify_copper(tools), XToolSettings()).geoms)
+    assert lines
+    for i, g in enumerate(lines):
+        for h in lines[i + 1:]:
+            assert g.distance(h) >= MIN_SCORE_SPACING - 1e-9
 
 
 def test_job_notes_content():
@@ -114,7 +256,7 @@ def test_job_notes_content():
 
 def test_alignment_preamble():
     p = alignment_preamble(REG)
-    assert p.count('M0') == 2 and 'X76.0000 Y56.0000' in p and '{SAFE_Z}' in p
+    assert p.count('M0') == 2 and 'X60.0000 Y40.0000' in p and '{SAFE_Z}' in p
 
 
 def test_empty_copper_rejected():
@@ -123,9 +265,12 @@ def test_empty_copper_rejected():
 
 
 def test_build_job_without_outline():
-    r = build_job(INPUT_NO_OUTLINE, XToolSettings(), REG, 'v')
-    assert 'id="op-outline"' not in r.files['demo_top_laser.svg']
-    assert 'op-mark-ring' in r.files['demo_top_laser.svg']
+    reg = Registration((-3, -3), (73, 53), 'eye', 'lr')     # no outline: marks outside are fine
+    r = build_job(INPUT_NO_OUTLINE, XToolSettings(), reg, 'v')
+    e = 3.175 / 2 + 0.5                                       # frame = copper bounds + mark rings
+    assert r.stats['top_frame'] == (-3 - e, -3 - e, 73 + e, 53 + e), r.stats['top_frame']
+    assert 'id="op-outline"' not in r.files['demo_F_Cu_laser.svg']
+    assert 'op-mark-ring' in r.files['demo_F_Cu_laser.svg']
 
 
 def test_drill_outside_outline_warns():
@@ -147,8 +292,11 @@ def test_board_name_never_dot_or_hidden():
 
 def test_stale_files_listed_for_removal():
     exp = job_files_for('demo', double_sided=False, has_top_legend=False, has_bottom_legend=False)
-    assert stale_files(['demo_bottom_laser.svg', 'demo_top_laser.svg', 'other.txt'],
-                       'demo', exp) == ['demo_bottom_laser.svg']
+    assert stale_files(['demo_B_Cu_laser.svg', 'demo_F_Cu_laser.svg', 'other.txt'],
+                       'demo', exp) == ['demo_B_Cu_laser.svg']
+    # files named the old way (before the KiCad layer names) are stale too
+    assert stale_files(['demo_top_laser.svg', 'demo_bottom_legend.svg'], 'demo', exp) == \
+        ['demo_top_laser.svg', 'demo_bottom_legend.svg']
 
 
 def test_stats_per_side_counts_and_bounds():
@@ -165,20 +313,20 @@ def test_empty_copper_with_outline_rejected():
 
 def test_bottom_legend_single_sided_documents_bottom_marks():
     r = build_job(_inp(bottom_legend=LEGEND), XToolSettings(), REG, 'v')
-    assert 'demo_bottom_legend.svg' in r.files and 'demo_bottom_laser.svg' not in r.files
+    assert 'demo_B_Silkscreen_legend.svg' in r.files and 'demo_B_Cu_laser.svg' not in r.files
     t = r.files['demo_job.txt']
-    assert 'Bottom legend file' in t and 'mirrored board (73.0000, -3.0000)' in t
+    assert 'Bottom legend file' in t and 'mirrored board (65.0000, 5.0000)' in t
     assert 'Laser bottom' not in t
 
 
 def test_bottom_table_column_label():
     t = build_job(INPUT_DOUBLE, XToolSettings(), REG, 'v').files['demo_job.txt']
-    assert 'mirrored board (73.0000, -3.0000)' in t
+    assert 'mirrored board (65.0000, 5.0000)' in t
 
 
 def test_bottom_marks_all_modes():
-    cases = [('eye', 'lr', (-3, -3), (73, 53)), ('eye', 'tb', (-3, -3), (73, 53)),
-             ('pin', 'lr', (35, -3), (35, 53)), ('pin', 'tb', (-3, 25), (73, 25))]
+    cases = [('eye', 'lr', (5, 5), (65, 45)), ('eye', 'tb', (5, 5), (65, 45)),
+             ('pin', 'lr', (35, 5), (35, 45)), ('pin', 'tb', (5, 25), (65, 25))]
     for method, d, a, b in cases:
         reg = Registration(a, b, method, d)
         r = build_job(INPUT_DOUBLE, XToolSettings(), reg, 'v')
@@ -189,7 +337,7 @@ def test_bottom_marks_all_modes():
             else:
                 v = a[1] if method == 'pin' else (a[1] + b[1]) / 2.0
                 exp = (m[0], 2 * v - m[1])
-            assert svg_has_mark_at(r.files['demo_bottom_laser.svg'], exp,
+            assert svg_has_mark_at(r.files['demo_B_Cu_laser.svg'], exp,
                                    r.stats['bottom_frame']), (method, d, m)
 
 
@@ -202,30 +350,56 @@ def test_empty_bottom_copper_rejected():
         build_job(_inp(bottom_copper=empty_ap), XToolSettings(), REG, 'v')
 
 
-def test_mark_disc_over_board_rejected():
-    reg = Registration((-1, -1), (73, 53), 'eye', 'lr')      # centre outside, 3.175 disc is not
-    with pytest_raises(ValueError):
-        build_job(INPUT_TOP_ONLY, XToolSettings(), reg, 'v')
-    build_job(INPUT_TOP_ONLY, XToolSettings(mark_dia=0.8), reg, 'v')   # small disc is fine
+def test_mark_outside_or_on_board_edge_rejected():
+    for reg in (Registration((-3, -3), (73, 53), 'eye', 'lr'),      # outside: not in the frame
+                Registration((2, 2), (65, 45), 'eye', 'lr')):       # ring within 1 mm of the edge
+        with pytest_raises(ValueError):
+            build_job(INPUT_TOP_ONLY, XToolSettings(), reg, 'v')
+    build_job(INPUT_TOP_ONLY, XToolSettings(mark_dia=0.8),
+              Registration((2, 2), (65, 45), 'eye', 'lr'), 'v')    # small mark fits
 
 
-def test_mark_near_copper_warns():
-    pad = {'solid': Point(0.5, 0.5).buffer(0.8), 'follow': Point(0.5, 0.5)}
+def _raises(inp, reg, needle):
+    try:
+        build_job(inp, XToolSettings(), reg, 'v')
+    except ValueError as e:
+        assert needle in str(e), str(e)
+        return
+    raise AssertionError('expected ValueError containing %r' % needle)
+
+
+def test_mark_near_copper_is_error():
+    pad = {'solid': Point(5, 8.5).buffer(0.8), 'follow': Point(5, 8.5)}
     near = {'10': {'type': 'C', 'geometry': [pad]}}
-    reg = Registration((-1.5, -1.5), (73, 53), 'eye', 'lr')  # disc clears the board, +1 mm does not
-    w = build_job(_inp(top_copper=COPPER, bottom_copper=near), XToolSettings(), reg, 'v').warnings
-    assert any('Mark A' in m and 'bottom copper' in m for m in w), w
-    assert not any('top copper' in m for m in w), w
+    reg = REG                                   # pad edge 2.7 mm from mark A: ring + 1 mm = 3.09
+    _raises(_inp(top_copper=COPPER, bottom_copper=near), reg, 'Mark A is within 1 mm of the bottom copper')
     assert not any('copper' in m for m in build_job(INPUT_TOP_ONLY, XToolSettings(), REG, 'v').warnings)
 
 
-def test_mark_crosshair_over_copper_warns():
-    ls = LineString([(20, 0.5), (50, 0.5)])
+def test_no_crosshair_keepout():
+    ls = LineString([(20, 8.5), (50, 8.5)])
     trace = {'10': {'type': 'C', 'geometry': [{'solid': ls.buffer(0.15), 'follow': ls}]}}
-    reg = Registration((35, -3), (35, 53), 'pin', 'lr')       # vertical arm reaches y = 1.5875
-    w = build_job(_inp(top_copper=trace), XToolSettings(), reg, 'v').warnings
-    assert any('crosshair of mark A crosses the top copper' in m for m in w), w
-    assert any('crosshair of mark A crosses the board' in m for m in w), w
+    reg = Registration((35, 5), (35, 45), 'pin', 'lr')   # the old crosshair arm would reach the trace
+    r = build_job(_inp(top_copper=trace), XToolSettings(), reg, 'v')
+    assert not r.warnings, r.warnings
+
+
+def test_inside_marks_in_free_space_export():
+    # COPPER spans x 9.2..50.15, y 9.2..10.8 on a 70 x 50 board: corners (5, 40) / (65, 45) are free
+    reg = Registration((5, 40), (65, 45), 'eye', 'lr')
+    res = build_job(INPUT_DOUBLE, XToolSettings(), reg, 'v')
+    assert not any('Mark' in m for m in res.warnings), res.warnings
+    assert 'demo_F_Cu_laser.svg' in res.files
+
+
+def test_inside_mark_on_drill_is_error():
+    reg = Registration((5, 40), (65, 45), 'eye', 'lr')
+    _raises(_inp(drills=[(0.8, [Mark(5, 42)])]), reg, 'Mark A is within 1 mm of a drill hole')
+
+
+def test_inside_mark_on_copper_is_error():
+    reg = Registration((30, 10), (65, 45), 'eye', 'lr')       # right on the trace
+    _raises(INPUT_TOP_ONLY, reg, 'Mark A is within 1 mm of the top copper')
 
 
 def test_simplified_isolation_within_tolerance():
@@ -253,7 +427,8 @@ def test_simplified_isolation_within_tolerance():
 
 
 def test_job_notes_without_outline():
-    t = build_job(INPUT_NO_OUTLINE, XToolSettings(), REG, 'v').files['demo_job.txt']
+    reg = Registration((-3, -3), (73, 53), 'eye', 'lr')
+    t = build_job(INPUT_NO_OUTLINE, XToolSettings(), reg, 'v').files['demo_job.txt']
     assert 'outline G-code was not generated' in t and 'CNC demo_outline.nc' not in t
     t = build_job(INPUT_TOP_ONLY, XToolSettings(), REG, 'v').files['demo_job.txt']
     assert 'CNC demo_outline.nc' in t and 'mark-A coordinates' in t

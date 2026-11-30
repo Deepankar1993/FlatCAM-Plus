@@ -2,8 +2,8 @@
 """
 xtool_smoke.py -- Functional smoke test for the xTool Job export (real App, PyQt6).
 
-Loads tests_laser/square.gbr as top copper and as outline, suggests the marks, exports to
-a temp folder through ToolXTool._export_sync() and checks:
+Loads a 40 mm square (written to the temp folder) as top copper and as outline, suggests
+inside marks (the SVG frame is the board outline), exports to a temp folder through ToolXTool._export_sync() and checks:
 
   * the SVG, job.txt, both drill .nc files, the .drl and the outline .nc exist
   * every .nc has both alignment M0 pauses before the first cutting/drilling move that
@@ -74,6 +74,19 @@ def _pauses_before_first_cut(text):
     return n, start
 
 
+# 40 mm square outline (1..41 mm), used as top copper and as outline: room for inside marks
+BIG_SQUARE_GBR = """%FSLAX26Y26*%
+%MOMM*%
+%ADD10C,0.200000*%
+D10*
+X1000000Y1000000D02*
+X41000000Y1000000D01*
+X41000000Y41000000D01*
+X1000000Y41000000D01*
+X1000000Y1000000D01*
+M02*
+"""
+
 SAMPLE_DRL = """M48
 METRIC,TZ
 T1C0.800
@@ -129,8 +142,12 @@ def _drill_tool_order(text):
 
 
 def run_tests(app_qt, fc, out_dir):
-    sample = os.path.join(ROOT, "tests_laser", "square.gbr")
-    ok = _load(app_qt, fc, sample, "sq_top") and _load(app_qt, fc, sample, "sq_edge")
+    sample = os.path.join(ROOT, "tests_laser", "square.gbr")       # 8 mm square
+    big = os.path.join(out_dir, "big_square.gbr")
+    with open(big, "w") as fh:
+        fh.write(BIG_SQUARE_GBR)
+    ok = (_load(app_qt, fc, sample, "sq_small") and _load(app_qt, fc, big, "sq_top")
+          and _load(app_qt, fc, big, "sq_edge"))
     record("load_gerbers", ok, str(sorted(fc.collection.get_names())))
     if not ok:
         return
@@ -139,23 +156,56 @@ def run_tests(app_qt, fc, out_dir):
     tool.run(toggle=False)
     _pump(app_qt)
     tool.refresh_layer_combos()
-    tool.ui.top_copper_combo.set_value("sq_top")
-    tool.ui.outline_combo.set_value("sq_edge")
+    tool.ui.top_copper_combo.set_value("sq_small")
+    tool.ui.outline_combo.set_value("sq_small")
     tool.ui.name_entry.set_value("smoke board")
     # square.gbr is an 8 mm square: a wide margin keeps the marks >= 20 mm apart
     tool.ui.margin_entry.set_value(8.0)
+    # no room inside an 8 mm board: 'Inside if room' must fall back to outside marks, which
+    # cannot be exported while an outline is selected (the SVG frame is the board outline)
+    tool.ui.mark_place_radio.set_value('inside')
     tool.on_suggest_marks()
+    _pump(app_qt)
+    r_in = tool.registration_from_ui()
+    bx = tool._board_info()[0]
+    record("inside_falls_back_outside_on_small_board",
+           r_in is not None and all(not (bx[0] < m.x < bx[2] and bx[1] < m.y < bx[3]) for m in (r_in.a, r_in.b)),
+           str(r_in))
+    record("outside_marks_with_outline_block_export", not tool.ui.export_button.isEnabled(),
+           tool.ui.status_label.text()[:120])
+    # the 40 mm board: inside marks, as far apart as the board allows
+    tool.ui.top_copper_combo.set_value("sq_top")
+    tool.ui.outline_combo.set_value("sq_edge")
+    tool.on_suggest_marks()
+    # a relative output folder is taken from the saved project's folder
+    prev_proj = fc.project_filename
+    tool.ui.out_dir_entry.set_value("xtool-out")
+    fc.project_filename = None
+    try:
+        tool._out_root()
+        unsaved_refused = False
+    except ValueError:
+        unsaved_refused = True
+    record("relative_out_dir_needs_saved_project", unsaved_refused, "")
+    fc.project_filename = os.path.join(out_dir, "proj", "board.FlatPrj")
+    got = tool._out_root()
+    record("relative_out_dir_in_project_folder",
+           got == os.path.join(out_dir, "proj", "xtool-out"), got)
+    fc.project_filename = prev_proj
     tool.ui.out_dir_entry.set_value(out_dir)
     _pump(app_qt)
     reg = tool.registration_from_ui()
     record("marks_suggested", reg is not None, repr(reg))
+    # copper ring inner edge at 1.1 mm: ring + 1 mm keep-out puts A near (4.16, 4.16)
+    record("marks_inside_diagonal", reg is not None and 4.0 < reg.a.x < 4.4 and 4.0 < reg.a.y < 4.4
+           and 37.6 < reg.b.x < 38.0 and 37.6 < reg.b.y < 38.0, repr(reg))
     record("export_enabled", tool.ui.export_button.isEnabled(), tool.ui.status_label.text()[:80])
 
     summary = tool._export_sync()
     _pump(app_qt, 20)
     record("export_returned_summary", summary is not None, str(summary and summary['warnings']))
     folder = os.path.join(out_dir, "smoke_board")
-    for sfx in ("top_laser.svg", "job.txt", "marks_drill.nc", "drill.nc", "drill.drl", "outline.nc"):
+    for sfx in ("F_Cu_laser.svg", "job.txt", "marks_drill.nc", "drill.nc", "drill.drl", "outline.nc"):
         p = os.path.join(folder, "smoke_board_" + sfx)
         record("exists_" + sfx, os.path.isfile(p) and os.path.getsize(p) > 0, p)
 
@@ -262,7 +312,7 @@ def run_tests(app_qt, fc, out_dir):
     _pump(app_qt)
 
     tests_folder = tool.on_export_tests()
-    record("test_patterns_written", bool(tests_folder) and len(os.listdir(tests_folder)) == 3,
+    record("test_patterns_written", bool(tests_folder) and len(os.listdir(tests_folder)) == 4,
            str(tests_folder and os.listdir(tests_folder)))
 
     # stale files: an old outline.nc is removed when the outline is set to (none)
@@ -311,7 +361,7 @@ def run_tests(app_qt, fc, out_dir):
     left_cnc = [f for f in cnc_files if os.path.isfile(os.path.join(async_dir, f))]
     record("cnc_failure_reported", bool(summary and summary.get('cnc_error')), str(summary and summary.get('cnc_error')))
     record("cnc_failure_removes_old_gcode", had_old and not left_cnc, "had_old=%s left=%s" % (had_old, left_cnc))
-    record("cnc_failure_keeps_svg", os.path.isfile(os.path.join(async_dir, "smoke_async_top_laser.svg")), "")
+    record("cnc_failure_keeps_svg", os.path.isfile(os.path.join(async_dir, "smoke_async_F_Cu_laser.svg")), "")
     left = [n for n in fc.collection.get_names() if n.startswith("_xtool_tmp_")]
     record("no_temp_objects_left_failure", not left, str(left))
     record("buttons_reenabled_after_failure", tool.ui.export_button.isEnabled(), "")
@@ -393,7 +443,7 @@ def run_tests(app_qt, fc, out_dir):
     record("no_board_tests_enabled", tool.ui.export_tests_button.isEnabled(), tool.ui.status_label.text()[:120])
     shutil.rmtree(os.path.join(out_dir, "xtool_tests"), ignore_errors=True)
     tests_folder = tool.on_export_tests()
-    record("no_board_tests_written", bool(tests_folder) and len(os.listdir(tests_folder)) == 3, str(tests_folder))
+    record("no_board_tests_written", bool(tests_folder) and len(os.listdir(tests_folder)) == 4, str(tests_folder))
     # invalid settings disable (and block) the test patterns too
     tool.ui.gap_entry.set_value(0.01)                # gap < line width -> error
     _pump(app_qt)
@@ -408,7 +458,7 @@ def run_tests(app_qt, fc, out_dir):
     _pump(app_qt)
     record("board_restored_export_enabled", tool.ui.export_button.isEnabled(), tool.ui.status_label.text()[:120])
 
-    # inch project: the same 8 mm-number square is now 8 inch; the CNC files must still be mm
+    # inch project: the same 40 mm-number square is now 40 inch; the CNC files must still be mm
     opts = getattr(fc.options, 'options', fc.options)
     prev_units, prev_app, prev_io = opts['units'], fc.app_units, fc.f_handlers.app_units
     dict.__setitem__(opts, 'units', 'IN')
@@ -430,18 +480,28 @@ def run_tests(app_qt, fc, out_dir):
         drill = open(os.path.join(inch_dir, "smoke_inch_drill.nc"), encoding="utf-8").read()
         outl = open(os.path.join(inch_dir, "smoke_inch_outline.nc"), encoding="utf-8").read()
         b = "X%.4f Y%.4f" % (reg_in.b.x - reg_in.a.x, reg_in.b.y - reg_in.a.y)
-        # outline 1..9 in -> 25.4..228.6 mm; margin 8 mm -> A = 17.4, B = 236.6 -> B - A = 219.2
-        record("inch_mark_B_in_mm", b == "X219.2000 Y219.2000" and b in drill and b in outl, b)
+        # outline 1..41 in -> 25.4..1041.4 mm, copper ring 0.2 in (5.08 mm) wide on it; inside
+        # marks keep ring radius 2.0875 + 1 mm (less 0.05 slack) off the copper: A = 31.0,
+        # B = 1035.8 -> B - A = 1004.8
+        record("inch_mark_B_in_mm", b == "X1004.8000 Y1004.8000" and b in drill and b in outl, b)
         record("inch_gcode_G21", "G21" in drill and "G21" in outl and "G20" not in drill + outl, "")
         record("inch_drill_feed_mm", "F100.00" in drill and "Z-1.8000" in drill, "")
         record("inch_drill_single_plunge", drill.count("G01 Z-") == drill.count("G01 Z-1.8000"), "")
         record("inch_toolchange_z_mm", "(Z Toolchange: 381" in drill, "15 in -> 381 mm")
         record("inch_outline_feeds_mm", "F150.00" in outl and "F100.00" in outl and "Z-0.2500" in outl
                and "Z-0.5000" in outl, "feed 150, plunge 100 (drill feed), dpp 0.25 mm")
-        # outline 25.4..228.6 mm, minus A (17.4), offset 0.4 mm outward -> 7.6 .. 211.6
-        record("inch_outline_coords_mm", "X7.6000" in outl and "X211.6000" in outl, "")
+        # outline 25.4..1041.4 mm, minus A (31.0), offset 0.4 mm outward -> -6.0 .. 1010.8
+        record("inch_outline_coords_mm", "X-6.0000" in outl and "X1010.8000" in outl, "")
         left = [n for n in fc.collection.get_names() if n.startswith("_xtool_tmp_")]
         record("no_temp_objects_left_inch", not left, str(left))
+        # the 40 inch board has free space: 'Inside if room' puts both marks inside, clear to export
+        tool.on_suggest_marks()
+        _pump(app_qt)
+        r_in = tool.registration_from_ui()
+        bx = tool._board_info()[0]
+        inside = r_in is not None and all(bx[0] < m.x < bx[2] and bx[1] < m.y < bx[3] for m in (r_in.a, r_in.b))
+        record("inside_marks_on_large_board", inside and tool.ui.export_button.isEnabled(),
+               "%s %s" % (r_in, tool.ui.status_label.text()[:120]))
     except Exception as e:
         record("inch_case", False, repr(e))
         traceback.print_exc()

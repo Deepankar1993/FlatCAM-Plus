@@ -59,6 +59,41 @@ class ToolsXToolPrefGroupUI(OptionsGroupUI):
         laser_grid.addWidget(self.gap_entry, row, 1)
         row += 1
 
+        # Kerf offset
+        self.kerf_label = FCLabel('%s:' % _("Kerf offset"))
+        self.kerf_label.setToolTip(_("Moves every score (trace isolation) line this much further away\n"
+                                     "from the copper, for the laser kerf, in mm. Default 0.02."))
+        self.kerf_entry = self._dspin(0.0, 1.0, 0.005, 3)
+        laser_grid.addWidget(self.kerf_label, row, 0)
+        laser_grid.addWidget(self.kerf_entry, row, 1)
+        row += 1
+
+        # Laser power / speed written into job.txt
+        for attr, text, tip, lo, hi, step in (
+                ('engrave_speed', _("Engrave speed"),
+                 _("xTool Studio engrave speed for pad rings, the edge band and mark rings, in mm/s."),
+                 1.0, 10000.0, 10.0),
+                ('engrave_power', _("Engrave power"),
+                 _("xTool Studio engrave power for pad rings, the edge band and mark rings, in %."),
+                 0.0, 100.0, 1.0),
+                ('score_speed', _("Score speed"),
+                 _("xTool Studio score speed for the trace isolation lines, in mm/s."),
+                 1.0, 10000.0, 10.0),
+                ('score_power_min', _("Score power from"),
+                 _("Lower end of the score power range written into job.txt, in %."),
+                 0.0, 100.0, 1.0),
+                ('score_power_max', _("Score power to"),
+                 _("Upper end of the score power range written into job.txt, in %."),
+                 0.0, 100.0, 1.0)):
+            lbl = FCLabel('%s:' % text)
+            lbl.setToolTip(tip)
+            entry = self._dspin(lo, hi, step, 1)
+            setattr(self, attr + '_label', lbl)
+            setattr(self, attr + '_entry', entry)
+            laser_grid.addWidget(lbl, row, 0)
+            laser_grid.addWidget(entry, row, 1)
+            row += 1
+
         # Margin
         self.margin_label = FCLabel('%s:' % _("Margin"))
         self.margin_label.setToolTip(_("Margin around the board, in mm."))
@@ -96,10 +131,23 @@ class ToolsXToolPrefGroupUI(OptionsGroupUI):
         laser_grid.addWidget(self.flip_dir_radio, row, 1)
         row += 1
 
+        # Mark placement
+        self.mark_place_label = FCLabel('%s:' % _("Mark placement"))
+        self.mark_place_label.setToolTip(_("Where 'Suggest marks' puts the registration marks.\n"
+                                           "Inside if room: in free board space clear of copper and "
+                                           "drills, else outside."))
+        self.mark_place_radio = RadioSet([{'label': _('Outside'), 'value': 'outside'},
+                                          {'label': _('Inside if room'), 'value': 'inside'}],
+                                         compact=True)
+        laser_grid.addWidget(self.mark_place_label, row, 0)
+        laser_grid.addWidget(self.mark_place_radio, row, 1)
+        row += 1
+
         # Output folder
         self.out_dir_label = FCLabel('%s:' % _("Output folder"))
         self.out_dir_label.setToolTip(_("Default folder for the exported job files.\n"
-                                        "Leave empty to be asked each time."))
+                                        "A relative name such as 'xtool-out' is created in the folder\n"
+                                        "of the saved project file. Leave empty to be asked each time."))
         self.out_dir_entry = FCEntry()
         laser_grid.addWidget(self.out_dir_label, row, 0)
         laser_grid.addWidget(self.out_dir_entry, row, 1)
