@@ -10,10 +10,11 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, _ROOT)
 sys.path.insert(0, os.path.join(_ROOT, "appPlugins"))
 
-from shapely.geometry import Point, LineString, Polygon
+from shapely.geometry import Point, LineString, MultiLineString, Polygon, box
 
 from xtool_core import XToolSettings
-from xtool_core.isolation import classify_copper, pad_rings, trace_lines
+from xtool_core.isolation import (classify_copper, pad_rings, trace_lines, drop_close_lines,
+                                  edge_band, MIN_SCORE_SPACING)
 
 _FLASH = {'solid': Point(0, 0).buffer(0.8), 'follow': Point(0, 0)}
 _TRACE_LS = LineString([(0, 0), (10, 0)])
@@ -58,8 +59,87 @@ def test_trace_lines_count_and_offsets():
     s = XToolSettings()
     L = trace_lines(p, s)
     d = sorted({round(p.copper.distance(Point(g.coords[0])), 3) for g in L.geoms})
-    expected = [0.025, 0.065, 0.105, 0.145, 0.185, 0.225]
+    # kerf 0.02 + width/2 + i * step
+    expected = [0.045, 0.085, 0.125, 0.165, 0.205, 0.245]
     assert len(d) == len(expected) and all(abs(a - b) < 1e-3 for a, b in zip(d, expected)), d
+
+
+def test_kerf_moves_score_lines_away_from_copper():
+    p = classify_copper(TOOLS_TRACE_ONLY)
+    for kerf in (0.0, 0.02, 0.05):
+        L = trace_lines(p, XToolSettings(kerf=kerf))
+        nearest = min(p.copper.distance(Point(c)) for g in L.geoms for c in g.coords)
+        assert abs(nearest - (kerf + 0.025)) < 1e-3, (kerf, nearest)
+
+
+def test_offset_passes_use_round_joins():
+    """A square pad: every point of every offset pass is exactly its offset from the copper
+    (a mitred corner would sit farther out, at offset * sqrt(2))."""
+    sq = box(0, 0, 2, 2)
+    tools = {'R': {'type': 'REG', 'geometry': [{'solid': sq, 'follow': sq.exterior}]}}
+    p = classify_copper(tools)
+    s = XToolSettings()
+    L = trace_lines(p, s)
+    for g in L.geoms:
+        ds = [p.copper.distance(Point(c)) for c in g.coords]
+        assert max(ds) - min(ds) < 1e-3, (min(ds), max(ds))
+    tools = {'10': {'type': 'C', 'geometry': [{'solid': sq, 'follow': Point(1, 1)}]}}
+    p = classify_copper(tools)
+    ring = pad_rings(p, s)
+    far = max(p.copper.distance(Point(c)) for c in ring.geoms[0].exterior.coords)
+    assert abs(far - s.gap) < 1e-3, far
+
+
+def test_drop_close_lines():
+    a = LineString([(0, 0), (10, 0)])
+    near = LineString([(0, 0.01), (10, 0.01)])          # 0.01 mm from a: dropped
+    ok = LineString([(0, 0.04), (10, 0.04)])            # 0.04 mm: kept
+    partly = LineString([(0, 0.01), (5, 0.01), (5, 1), (10, 1)])   # only its first leg is close
+    out = drop_close_lines(MultiLineString([a, near, ok, partly]), MIN_SCORE_SPACING)
+    assert abs(out.length - (10 + 10 + 0.94 + 5)) < 0.05, out.length
+    parts = list(out.geoms)
+    for i, g in enumerate(parts):
+        for h in parts[i + 1:]:
+            assert g.distance(h) >= MIN_SCORE_SPACING - 1e-9
+
+
+def test_edge_band_clears_pour_edge_to_outline():
+    board = box(0, 0, 30, 20)
+    pour = box(0.5, 0.5, 29.5, 19.5).difference(box(10, 8, 20, 12))   # pour with a pocket
+    trace = box(12, 9.8, 18, 10.2)                                    # copper in the pocket
+    s = XToolSettings()
+    band = edge_band(board, pour, trace, s, keep_out=Point(3, 3).buffer(3.0875))
+    start = s.kerf + s.gap - s.line_width / 2
+    # the band reaches the outline, starts 'start' off the pour and the trace, skips the mark
+    assert band.buffer(1e-6).contains(Point(0.01, 10)) and band.contains(Point(29.99, 10))
+    assert abs(band.distance(pour) - start) < 5e-3
+    assert abs(band.distance(trace) - start) < 5e-3
+    assert not band.intersects(Point(3, 3).buffer(3.0))
+    # the bare pocket inside the pour (around the trace) is cleared too: no floating copper
+    for pt in ((11, 9), (19, 11), (15, 8.5), (15, 11.5)):
+        assert band.contains(Point(pt)), pt
+    for pt in ((0.25, 10), (15, 0.25), (29.75, 19.75), (15, 19.99)):    # the whole strip
+        assert band.contains(Point(pt)), pt
+    assert edge_band(board, None, trace, s).is_empty                  # no pour, no band
+
+
+def test_edge_band_clears_void_between_traces_inside_pour():
+    # two traces run through a hole in the pour; the hole is wider than the score lines
+    # reach, so the copper left between them must be cleared (as KiCad shows it: bare)
+    board = box(0, 0, 40, 30)
+    pour = box(0.5, 0.5, 39.5, 29.5).difference(box(5, 10, 35, 20))
+    t1, t2 = box(6, 11, 34, 11.3), box(6, 18.7, 34, 19)
+    s = XToolSettings()
+    band = edge_band(board, pour, t1.union(t2), s)
+    start = s.kerf + s.gap - s.line_width / 2
+    assert band.contains(Point(20, 15))                        # the middle of the void
+    assert abs(band.distance(t1) - start) < 5e-3 and abs(band.distance(t2) - start) < 5e-3
+    assert not band.intersects(t1.buffer(start - 0.01))
+    # a narrow clearance (fully covered by the score lines) leaves nothing to clear
+    narrow = box(0.5, 0.5, 39.5, 29.5).difference(box(10, 14.6, 30, 15.4))
+    trace = box(10.1, 14.95, 29.9, 15.05)
+    band = edge_band(board, narrow, trace, s)
+    assert not band.intersects(box(10.5, 14.6, 29.5, 15.4))
 
 
 def test_pad_ring_subtracts_overlapping_trace():

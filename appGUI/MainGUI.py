@@ -2207,9 +2207,12 @@ class MainGUI(QtWidgets.QMainWindow):
               "(shortcut: O). Everything is measured from this origin, which usually matches "
               "the machine's zero.")
         )
-        # self.move2origin_btn = self.toolbaredit.addAction(
-        #     QtGui.QIcon(self.app.resource_location + '/move2origin32.png'), _('To Orig.'))
-        # self.move2origin_btn.setToolTip(_("Move selected objects to the origin."))
+        self.move2origin_btn = self.toolbaredit.addAction(
+            QtGui.QIcon(self.app.resource_location + '/move2origin32.png'), _('Move to Origin'))
+        self.move2origin_btn.setToolTip(
+            _("Move the selected object(s) so their lower-left corner sits on the origin "
+              "(0, 0) (Shift+O).")
+        )
         # self.center_in_origin_btn = self.toolbaredit.addAction(
         #     QtGui.QIcon(self.app.resource_location + '/custom_origin32.png'), _('C Origin'))
         # self.center_in_origin_btn.setToolTip(_("Move the selected objects to custom positions."))
@@ -3979,9 +3982,12 @@ class MainGUI(QtWidgets.QMainWindow):
               "(shortcut: O). Everything is measured from this origin, which usually matches "
               "the machine's zero.")
         )
-        # self.move2origin_btn = self.toolbaredit.addAction(
-        #     QtGui.QIcon(self.app.resource_location + '/move2origin32.png'), _('To Orig.'))
-        # self.move2origin_btn.setToolTip(_("Move selected objects to the origin."))
+        self.move2origin_btn = self.toolbaredit.addAction(
+            QtGui.QIcon(self.app.resource_location + '/move2origin32.png'), _('Move to Origin'))
+        self.move2origin_btn.setToolTip(
+            _("Move the selected object(s) so their lower-left corner sits on the origin "
+              "(0, 0) (Shift+O).")
+        )
         # self.center_in_origin_btn = self.toolbaredit.addAction(
         #     QtGui.QIcon(self.app.resource_location + '/custom_origin32.png'), _('C Origin'))
         # self.center_in_origin_btn.setToolTip(_("Move the selected objects to custom positions."))

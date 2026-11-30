@@ -1,5 +1,6 @@
 """Pure helpers between FlatCAM objects and the xTool core (no Qt): layer-name guessing
 and unit conversion at the plugin boundary."""
+import os
 import re
 
 from shapely.affinity import scale
@@ -16,7 +17,12 @@ _PATTERNS = {
     'top_legend': [r'f[._]silk', r'\.gto$', r'top.*(silk|legend)', r'\.plc$'],
     'bottom_legend': [r'b[._]silk', r'\.gbo$', r'bottom.*(silk|legend)', r'\.pls$'],
     'outline': [r'edge[._]cuts', r'\.gm1$', r'\.gko$', r'outline', r'profile'],
-    'drills': [r'pth', r'\.drl$', r'\.xln$', r'drill'],
+    'top_mask': [r'f[._]mask', r'\.gts$', r'top.*(mask|stop)'],
+    'bottom_mask': [r'b[._]mask', r'\.gbs$', r'bottom.*(mask|stop)'],
+    'top_paste': [r'f[._]paste', r'\.gtp$', r'top.*paste'],
+    'bottom_paste': [r'b[._]paste', r'\.gbp$', r'bottom.*paste'],
+    # plated holes first: 'pth' must not pick the NPTH file
+    'drills': [r'(?<![a-z])pth', r'(?<!n)pth', r'\.drl$', r'\.xln$', r'drill'],
 }
 
 
@@ -35,6 +41,54 @@ def guess_layers(gerber_names, excellon_names):
                 break
         out[role] = found
     return out
+
+
+GERBER_EXTS = ('.gbr', '.gtl', '.gbl', '.gto', '.gbo', '.gts', '.gbs', '.gtp', '.gbp', '.gm1',
+               '.gko', '.ger', '.pho', '.art')
+DRILL_EXTS = ('.drl', '.xln', '.exc')
+# a Gerber with at least one draw / move / flash operation (KiCad writes empty B_Cu / B_Paste
+# files for one-sided boards: header only)
+_GERBER_OP = re.compile(r'D0?[123]\*')
+# an Excellon hit: a coordinate line
+_DRILL_XY = re.compile(r'^\s*X[-+]?[\d.]+|^\s*Y[-+]?[\d.]+', re.MULTILINE)
+
+
+def _read_text(path, limit=4 * 1024 * 1024):
+    try:
+        with open(path, 'r', encoding='utf-8', errors='replace') as fh:
+            return fh.read(limit)
+    except OSError:
+        return ''
+
+
+def gerber_has_features(path):
+    """True when the Gerber file draws or flashes something."""
+    return bool(_GERBER_OP.search(_read_text(path)))
+
+
+def drill_has_hits(path):
+    """True when the Excellon file has at least one coordinate (hole or slot)."""
+    return bool(_DRILL_XY.search(_read_text(path)))
+
+
+def kicad_layer_files(folder):
+    """([gerber paths], [drill paths]) of a fabrication-output folder (KiCad 'Plot' output),
+    sorted by name; empty layers are left out (they would not load)."""
+    gerbers, drills = [], []
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return gerbers, drills
+    for n in names:
+        p = os.path.join(folder, n)
+        if not os.path.isfile(p):
+            continue
+        ext = os.path.splitext(n)[1].lower()
+        if ext in GERBER_EXTS and gerber_has_features(p):
+            gerbers.append(p)
+        elif ext in DRILL_EXTS and drill_has_hits(p):
+            drills.append(p)
+    return gerbers, drills
 
 
 def geom_to_mm(geom, factor):

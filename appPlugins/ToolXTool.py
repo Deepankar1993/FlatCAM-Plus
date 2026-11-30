@@ -16,13 +16,13 @@ from appTool import AppTool
 from appGUI.GUIElements import (VerticalScrollArea, FCLabel, FCButton, FCFrame, GLay, FCEntry,
                                 FCComboBox, FCDoubleSpinner, RadioSet)
 from appPlugins.xtool_core import (XToolSettings, Registration, Mark, MARK_DIA_CHOICES,
-                                   BoardInput, guess_layers,
-                                   geom_to_mm, tools_to_mm, outline_polygon, NONE_LABEL,
+                                   BoardInput, guess_layers, kicad_layer_files,
+                                   geom_to_mm, tools_to_mm, outline_polygon, drill_holes, keepout_copper, NONE_LABEL,
                                    mark_draw_shapes, build_job, sanitise_name, build_test_patterns)
 # Pure (Qt-free) export helpers live in the core so headless tests can import them.
 from appPlugins.xtool_core.cnc import (to_mm_factor, scale_tools_dict, marks_excellon_tools,  # noqa: F401
                                        pp_pause_kind, pause_preamble, outline_cut_path)
-from appPlugins.xtool_core.job import (SUFFIX_OUTLINE, SUFFIX_MARKS_DRILL, SUFFIX_DRILL, SUFFIX_DRILL_DRL,
+from appPlugins.xtool_core.job import (resolve_out_dir, SUFFIX_OUTLINE, SUFFIX_MARKS_DRILL, SUFFIX_DRILL, SUFFIX_DRILL_DRL,
                                        KNOWN_SUFFIXES)
 from appAutomation.job_runner import is_failure_result
 
@@ -87,6 +87,10 @@ class ToolXTool(AppTool):
         self._drawn = False
         # {(outline name, top copper name): (bounds_mm, board_poly)}
         self._board_cache = {}
+        # {(top, bottom, drills names, unit factor): (copper [(side, geom_mm)], holes geom_mm)}
+        self._keepout_cache = {}
+        self._kicad_timer = None
+        self._kicad_wait = {'names': set(), 'ticks': 0}
         # True from the moment an export starts until its CNC phase (or failure) is finished:
         # keeps both export buttons disabled whatever the user edits meanwhile
         self._busy = False
@@ -152,6 +156,7 @@ class ToolXTool(AppTool):
         ui.flip_method_radio.activated_custom.connect(self.on_registration_mode_changed)
         ui.flip_dir_radio.activated_custom.connect(self.on_registration_mode_changed)
         ui.margin_entry.valueChanged.connect(self.on_registration_mode_changed)
+        ui.mark_place_radio.activated_custom.connect(self.on_registration_mode_changed)
         ui.suggest_button.clicked.connect(self.on_suggest_marks)
 
         ui.ax_entry.editingFinished.connect(lambda: self.on_mark_edited('a'))
@@ -161,15 +166,18 @@ class ToolXTool(AppTool):
         ui.pick_a_button.clicked.connect(lambda: self.on_pick_mark('a'))
         ui.pick_b_button.clicked.connect(lambda: self.on_pick_mark('b'))
 
-        for w in (ui.line_width_entry, ui.step_entry, ui.gap_entry):
+        for w in (ui.line_width_entry, ui.step_entry, ui.gap_entry, ui.kerf_entry):
             w.valueChanged.connect(self.update_export_enabled)
         ui.mark_dia_combo.currentTextChanged.connect(self.on_mark_dia_changed)
         ui.name_entry.textChanged.connect(self.update_export_enabled)
         ui.pp_combo.currentIndexChanged.connect(self.update_export_enabled)
-        ui.drills_combo.currentIndexChanged.connect(self.update_export_enabled)
+        for combo in (ui.bottom_copper_combo, ui.drills_combo):
+            combo.currentIndexChanged.connect(self.on_keepout_layers_changed)
 
         ui.out_dir_button.clicked.connect(self.on_choose_out_dir)
+        ui.out_dir_entry.editingFinished.connect(self.on_out_dir_edited)
         ui.refresh_button.clicked.connect(self.refresh_layer_combos)
+        ui.load_kicad_button.clicked.connect(self.on_load_kicad_folder)
         ui.export_button.clicked.connect(self.on_export)
         ui.export_tests_button.clicked.connect(self.on_export_tests)
         self.cnc_phase_sig.connect(self._on_cnc_phase)
@@ -184,9 +192,11 @@ class ToolXTool(AppTool):
             ui.line_width_entry.set_value(float(opts['tools_xtool_line_width']))
             ui.step_entry.set_value(float(opts['tools_xtool_step']))
             ui.gap_entry.set_value(float(opts['tools_xtool_gap']))
+            ui.kerf_entry.set_value(float(opts.get('tools_xtool_kerf', 0.02)))
             ui.margin_entry.set_value(float(opts['tools_xtool_margin']))
             ui.flip_method_radio.set_value(opts['tools_xtool_flip_method'])
             ui.flip_dir_radio.set_value(opts['tools_xtool_flip_dir'])
+            ui.mark_place_radio.set_value(opts['tools_xtool_mark_place'])
             self._set_mark_dia(float(opts['tools_xtool_mark_dia']))
 
             ui.drill_z_entry.set_value(float(opts['tools_xtool_drill_z']))
@@ -197,6 +207,7 @@ class ToolXTool(AppTool):
             ui.outline_feed_entry.set_value(float(opts['tools_xtool_outline_feed']))
             ui.outline_tooldia_entry.set_value(float(opts['tools_xtool_outline_tooldia']))
             ui.out_dir_entry.set_value(str(opts['tools_xtool_out_dir']))
+            self._update_out_dir_tip()
 
             ui.pp_combo.clear()
             pps = sorted(self.app.preprocessors.keys())
@@ -206,6 +217,7 @@ class ToolXTool(AppTool):
                 ui.pp_combo.set_value(wanted)
 
             self._board_cache.clear()
+            self._keepout_cache.clear()
             self.refresh_layer_combos(guess=True, suggest=False)
         finally:
             self._loading = False
@@ -252,6 +264,10 @@ class ToolXTool(AppTool):
                     ('bottom_copper', ui.bottom_copper_combo, gerbers, True),
                     ('top_legend', ui.top_legend_combo, gerbers, True),
                     ('bottom_legend', ui.bottom_legend_combo, gerbers, True),
+                    ('top_mask', ui.top_mask_combo, gerbers, True),
+                    ('bottom_mask', ui.bottom_mask_combo, gerbers, True),
+                    ('top_paste', ui.top_paste_combo, gerbers, True),
+                    ('bottom_paste', ui.bottom_paste_combo, gerbers, True),
                     ('outline', ui.outline_combo, gerbers, True),
                     ('drills', ui.drills_combo, excellons, True)):
                 keep = None if guess else combo.currentText()
@@ -259,8 +275,11 @@ class ToolXTool(AppTool):
                 if optional:
                     combo.addItem(NONE_LABEL)
                 combo.addItems(names)
-                # bottom layers are never auto-picked: choosing one is what makes the job double sided
-                auto = None if role in ('bottom_copper', 'bottom_legend') else guessed.get(role)
+                # a bottom layer is auto-picked only when it has geometry (KiCad also plots
+                # empty bottom layers); a bottom copper layer makes the job double sided
+                auto = guessed.get(role)
+                if auto and role.startswith('bottom_') and not self._has_geometry(auto):
+                    auto = None
                 pick = keep if keep in names else auto
                 if pick in names:
                     combo.setCurrentText(pick)
@@ -274,8 +293,74 @@ class ToolXTool(AppTool):
         finally:
             self._loading = was_loading
         self._board_cache.clear()
+        self._keepout_cache.clear()
         if suggest and not was_loading:
             self.on_suggest_marks()
+
+    def _has_geometry(self, name):
+        obj = self._obj_by_name(name, 'gerber')
+        if obj is None:
+            return False
+        geom = obj.solid_geometry
+        if isinstance(geom, (list, tuple)):
+            return any(g is not None and not g.is_empty for g in geom)
+        return geom is not None and not geom.is_empty
+
+    # ------------------------------------------------------- load KiCad folder
+    def on_load_kicad_folder(self):
+        """Open every non-empty Gerber and drill file of a KiCad plot folder, then assign the
+        layers automatically."""
+        start = self.app.options.get('global_last_folder') or ''
+        if self.app.project_filename:
+            start = os.path.dirname(self.app.project_filename)
+        folder = QtWidgets.QFileDialog.getExistingDirectory(
+            self.app.ui, _("Select the KiCad Gerber (plot) folder"), start)
+        if not folder:
+            return
+        self.load_kicad_folder(folder)
+
+    def load_kicad_folder(self, folder):
+        """Load the layer files of ``folder`` (names already open are skipped); when they are
+        in, every layer slot is guessed again. Returns the names being loaded."""
+        gerbers, drills = kicad_layer_files(folder)
+        if not gerbers and not drills:
+            self.app.inform.emit('[WARNING_NOTCL] %s: %s' % (
+                _("No Gerber or drill files found in"), folder))
+            return []
+        existing = set(self.app.collection.get_names())
+        pending = []
+        for kind, paths in (('gerber', gerbers), ('excellon', drills)):
+            opener = (self.app.f_handlers.open_gerber if kind == 'gerber'
+                      else self.app.f_handlers.open_excellon)
+            for path in paths:
+                name = os.path.basename(path)
+                if name in existing:
+                    continue
+                pending.append(name)
+                self.app.worker_task.emit({'fcn': opener, 'params': [path, name]})
+        self.app.inform.emit('%s: %d' % (_("Loading KiCad layers"), len(pending)))
+        self._kicad_wait = {'names': set(pending), 'ticks': 0}
+        if self._kicad_timer is None:
+            self._kicad_timer = QtCore.QTimer(self)
+            self._kicad_timer.setInterval(250)
+            self._kicad_timer.timeout.connect(self._on_kicad_load_tick)
+        self._kicad_timer.start()
+        return pending
+
+    def _on_kicad_load_tick(self):
+        w = self._kicad_wait
+        w['ticks'] += 1
+        names = set(self.app.collection.get_names())
+        # 2 minutes at most: a file that fails to load never shows up
+        if not (w['names'] - names) or w['ticks'] > 480:
+            self._kicad_timer.stop()
+            missing = sorted(w['names'] - names)
+            self.refresh_layer_combos(guess=True)
+            if missing:
+                self.app.inform.emit('[WARNING_NOTCL] %s: %s' % (
+                    _("KiCad layers loaded, these failed"), ', '.join(missing)))
+            else:
+                self.app.inform.emit('[success] %s' % _("KiCad layers loaded and assigned."))
 
     @staticmethod
     def _derive_board_name(top_name):
@@ -298,6 +383,14 @@ class ToolXTool(AppTool):
             mark_dia = float(ui.mark_dia_combo.currentText().replace(',', '.'))
         except ValueError:
             raise ValueError(_("Mark diameter must be a number."))
+        opts = self.app.options
+        base = XToolSettings()
+
+        def opt(key, default):
+            try:
+                return float(opts.get(key, default))
+            except (TypeError, ValueError):
+                return default
         return XToolSettings(
             line_width=ui.line_width_entry.get_value(),
             step=ui.step_entry.get_value(),
@@ -305,7 +398,14 @@ class ToolXTool(AppTool):
             margin=ui.margin_entry.get_value(),
             mark_dia=mark_dia,
             flip_method=ui.flip_method_radio.get_value(),
-            flip_dir=ui.flip_dir_radio.get_value())
+            flip_dir=ui.flip_dir_radio.get_value(),
+            kerf=ui.kerf_entry.get_value(),
+            # laser power/speed for job.txt: Preferences only
+            engrave_speed=opt('tools_xtool_engrave_speed', base.engrave_speed),
+            engrave_power=opt('tools_xtool_engrave_power', base.engrave_power),
+            score_speed=opt('tools_xtool_score_speed', base.score_speed),
+            score_power_min=opt('tools_xtool_score_power_min', base.score_power_min),
+            score_power_max=opt('tools_xtool_score_power_max', base.score_power_max))
 
     def _read_mark(self, which):
         xe, ye = (self.ui.ax_entry, self.ui.ay_entry) if which == 'a' else (self.ui.bx_entry, self.ui.by_entry)
@@ -343,18 +443,29 @@ class ToolXTool(AppTool):
             self.draw_marks()
             self.update_export_enabled()
             return
-        bounds, _poly = info
+        bounds, poly = info
         try:
             margin = self.ui.margin_entry.get_value()
             method = self.ui.flip_method_radio.get_value()
+            direction = self.ui.flip_dir_radio.get_value()
             dia = self._mark_dia_or_none()
-            reg = Registration.suggest(bounds, margin, method, self.ui.flip_dir_radio.get_value(),
-                                       mark_dia=dia)
-            used = Registration.min_margin(method, dia)
-            if used > margin + 1e-9:
-                self.app.inform.emit('[WARNING_NOTCL] %s %.2f mm %s' % (
-                    _("Marks suggested with a margin of"), used,
-                    _("so the mark and its crosshair stay off the board.")))
+            reg = None
+            if self.ui.mark_place_radio.get_value() == 'inside' and dia:
+                copper, holes, pours = self._keepout()
+                reg = Registration.suggest_inside(poly, method, direction, dia,
+                                                  copper=copper, holes=holes, pours=pours)
+                if reg is None:
+                    self.app.inform.emit('[WARNING_NOTCL] %s' % _(
+                        "No free space inside the board for the marks: they were placed outside, "
+                        "which cannot be exported while an outline is selected (the SVG frame is the "
+                        "board outline). Reserve two mark spots in the board or move the marks by hand."))
+            if reg is None:
+                reg = Registration.suggest(bounds, margin, method, direction, mark_dia=dia)
+                used = Registration.min_margin(method, dia)
+                if used > margin + 1e-9:
+                    self.app.inform.emit('[WARNING_NOTCL] %s %.2f mm %s' % (
+                        _("Marks suggested with a margin of"), used,
+                        _("so the mark and its crosshair stay off the board.")))
         except Exception as err:
             log.debug("ToolXTool.on_suggest_marks() --> %s" % str(err))
             self.draw_marks()
@@ -364,6 +475,45 @@ class ToolXTool(AppTool):
         self._write_mark('b', reg.b)
         self.draw_marks()
         self.update_export_enabled()
+
+    def on_keepout_layers_changed(self, *args):
+        """Bottom copper / drills changed: inside marks depend on them, so re-suggest those."""
+        if self._loading:
+            return
+        if self.ui.mark_place_radio.get_value() == 'inside':
+            self.on_suggest_marks()
+        else:
+            self.update_export_enabled()
+
+    def _keepout(self):
+        """(copper [(side, geometry_mm)] without pours, drill holes geometry_mm or None,
+        pours [(side, geometry_mm)]) for the registration marks. The bottom copper is not
+        mirrored: the mark hole goes straight through the board."""
+        ui = self.ui
+        names = (ui.top_copper_combo.currentText(), ui.bottom_copper_combo.currentText(),
+                 ui.drills_combo.currentText())
+        f = self.unit_factor
+        key = names + (f,)          # units change the millimetre geometry
+        if key in self._keepout_cache:
+            return self._keepout_cache[key]
+        result = ([], None, [])
+        try:
+            top = self._obj_by_name(names[0], 'gerber')
+            bottom = self._obj_by_name(names[1], 'gerber')
+            copper, pours = keepout_copper(tools_to_mm(top.tools, f) if top else None,
+                                           tools_to_mm(bottom.tools, f) if bottom else None)
+            drills = []
+            exc = self._obj_by_name(names[2], 'excellon')
+            if exc is not None:
+                for tool in exc.tools.values():
+                    pts = [Mark(p.x * f, p.y * f) for p in tool.get('drills', [])]
+                    if pts:
+                        drills.append((float(tool['tooldia']) * f, pts))
+            result = (copper, drill_holes(drills), pours)
+        except Exception as err:
+            log.debug("ToolXTool._keepout() --> %s" % str(err))
+        self._keepout_cache[key] = result
+        return result
 
     def _mark_dia_or_none(self):
         try:
@@ -467,6 +617,10 @@ class ToolXTool(AppTool):
             bottom_copper=tools_to_mm(bottom.tools, f) if bottom else None,
             top_legend=solid(gerber(ui.top_legend_combo)),
             bottom_legend=solid(gerber(ui.bottom_legend_combo)),
+            top_mask=solid(gerber(ui.top_mask_combo)),
+            bottom_mask=solid(gerber(ui.bottom_mask_combo)),
+            top_paste=solid(gerber(ui.top_paste_combo)),
+            bottom_paste=solid(gerber(ui.bottom_paste_combo)),
             outline=self._outline_geometry(outline) if outline else None,
             drills=drills)
 
@@ -511,7 +665,12 @@ class ToolXTool(AppTool):
         else:
             info = self._board_info()
             if info is not None:
-                problems += reg.validate(info[1], settings.mark_dia if settings is not None else 0.0)
+                copper, holes, pours = self._keepout()
+                # with an outline the SVG frame is the board outline: the marks must be inside it
+                has_outline = self._obj_by_name(self.ui.outline_combo.currentText(), 'gerber') is not None
+                problems += reg.validate(info[1], settings.mark_dia if settings is not None else 0.0,
+                                         copper=copper, holes=holes, pours=pours,
+                                         require_inside=has_outline)
 
         exc = self._obj_by_name(self.ui.drills_combo.currentText(), 'excellon')
         if exc is not None:
@@ -693,6 +852,7 @@ class ToolXTool(AppTool):
         if path:
             self.ui.out_dir_entry.set_value(path)
             self.app.options['tools_xtool_out_dir'] = path      # remembered for the next session
+            self._update_out_dir_tip()
 
     def on_plugin_cleanup(self):
         self._teardown()
@@ -717,10 +877,31 @@ class ToolXTool(AppTool):
 
     # ------------------------------------------------------------------ export
     def _out_root(self):
+        """Absolute output folder; a relative entry (e.g. 'xtool-out') is relative to the
+        folder of the saved project file."""
         out = str(self.ui.out_dir_entry.get_value() or '').strip()
         if not out:
             raise ValueError(_("Choose an output folder."))
-        return out
+        if not os.path.isabs(os.path.expanduser(out)) and not self.app.project_filename:
+            raise ValueError(_('"%s" is relative to the project folder: save the project first, '
+                               'or enter a full path.') % out)
+        return resolve_out_dir(out, self.app.project_filename)
+
+    def on_out_dir_edited(self):
+        """Remember a typed folder (a relative one too) for the next session and show where
+        it resolves to."""
+        out = str(self.ui.out_dir_entry.get_value() or '').strip()
+        self.app.options['tools_xtool_out_dir'] = out
+        self._update_out_dir_tip()
+
+    def _update_out_dir_tip(self):
+        tip = _("Output folder. A relative name such as 'xtool-out' is created in the folder of "
+                "the saved project file.")
+        try:
+            tip += '\n%s: %s' % (_("Writes to"), self._out_root())
+        except ValueError as err:
+            tip += '\n%s' % str(err)
+        self.ui.out_dir_entry.setToolTip(tip)
 
     def collect_export_job(self):
         """Read everything the export needs from the UI into plain data (GUI thread only).
@@ -1176,22 +1357,39 @@ class XToolUI:
                                              _("Optional. When set, the job is double sided."))
         self.top_legend_combo = combo_row(_("Top legend"), _("Optional. Silkscreen of the top side."))
         self.bottom_legend_combo = combo_row(_("Bottom legend"), _("Optional. Silkscreen of the bottom side."))
+        mask_tip = _("Optional. Exported as a mask removal SVG: after etching and applying solder\n"
+                     "mask, engrave it to burn the mask off the pads. Mask = every pad opening\n"
+                     "(through-hole too); Paste = SMD pads only.")
+        self.top_mask_combo = combo_row(_("Top mask"), mask_tip)
+        self.bottom_mask_combo = combo_row(_("Bottom mask"), mask_tip)
+        self.top_paste_combo = combo_row(_("Top paste"), mask_tip)
+        self.bottom_paste_combo = combo_row(_("Bottom paste"), mask_tip)
         self.outline_combo = combo_row(_("Outline"), _("Optional. Board outline (Edge Cuts)."))
         self.drills_combo = combo_row(_("Drills"), _("Optional. Excellon drill file."))
         self.refresh_button = FCButton(_("Refresh layers"))
         self.refresh_button.setToolTip(_("Re-read the project objects into the layer lists."))
-        grid.addWidget(self.refresh_button, row, 0, 1, 2)
+        self.load_kicad_button = FCButton(_("Load KiCad folder..."))
+        self.load_kicad_button.setToolTip(_("Open every Gerber and drill file of a KiCad plot folder\n"
+                                            "(empty layers are skipped) and assign the layers."))
+        btn_row = QtWidgets.QHBoxLayout()
+        btn_row.addWidget(self.load_kicad_button)
+        btn_row.addWidget(self.refresh_button)
+        grid.addLayout(btn_row, row, 0, 1, 2)
 
         # ---------------------------------------------------------------- laser
         grid = section(_("Laser (xTool)"), _("Isolation line geometry."))
         self.line_width_entry = spin(0.001, 5.0, 0.01)
         self.step_entry = spin(0.001, 5.0, 0.01)
         self.gap_entry = spin(0.001, 5.0, 0.01)
+        self.kerf_entry = spin(0.0, 1.0, 0.005)
         for r, (text, w, tip) in enumerate((
                 (_("Line width"), self.line_width_entry, _("Width of one laser line [mm].")),
                 (_("Step"), self.step_entry, _("Spacing between parallel isolation lines [mm].")),
                 (_("Isolation gap"), self.gap_entry,
-                 _("Total isolation gap [mm]. Recommended 0.20 - 0.30.")))):
+                 _("Total isolation gap [mm]. Recommended 0.20 - 0.30.")),
+                (_("Kerf offset"), self.kerf_entry,
+                 _("Moves every score (trace isolation) line this much further away\n"
+                   "from the copper, for the laser kerf [mm]. Default 0.02.")))):
             lbl = FCLabel('%s [mm]:' % text)
             lbl.setToolTip(tip)
             grid.addWidget(lbl, r, 0)
@@ -1233,8 +1431,21 @@ class XToolUI:
         self.mark_dia_combo.addItems([('%g' % d) for d in MARK_DIA_CHOICES])
         grid.addWidget(FCLabel('%s [mm]:' % _("Mark dia")), 5, 2)
         grid.addWidget(self.mark_dia_combo, 5, 3)
+        self.mark_place_radio = RadioSet([{'label': _('Outside'), 'value': 'outside'},
+                                          {'label': _('Inside if room'), 'value': 'inside'}],
+                                         compact=True)
+        lbl = FCLabel('%s:' % _("Placement"))
+        lbl.setToolTip(_("Where 'Suggest marks' puts the marks.\n"
+                         "Inside if room: in free board space, as far apart as the board allows,\n"
+                         "with 1 mm from the mark ring to copper, drills and the board edge\n"
+                         "(the mark holes stay in the finished board); outside when there is no room.\n"
+                         "Outside: on the stock around the board, at the margin. Only for jobs\n"
+                         "without an outline layer: with an outline the SVG frame is the board\n"
+                         "outline, so outside marks cannot be exported."))
+        grid.addWidget(lbl, 6, 0)
+        grid.addWidget(self.mark_place_radio, 6, 1, 1, 3)
         self.suggest_button = FCButton(_("Suggest marks"))
-        grid.addWidget(self.suggest_button, 6, 0, 1, 4)
+        grid.addWidget(self.suggest_button, 7, 0, 1, 4)
 
         self.status_label = QtWidgets.QLabel()
         self.status_label.setWordWrap(True)

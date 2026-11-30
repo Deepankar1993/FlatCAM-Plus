@@ -8,7 +8,8 @@ sys.path.insert(0, os.path.join(_ROOT, "appPlugins"))
 
 from shapely.geometry import Point, box
 
-from xtool_core.adapter import guess_layers, geom_to_mm, tools_to_mm, mark_draw_shapes
+from xtool_core.adapter import (guess_layers, geom_to_mm, tools_to_mm, mark_draw_shapes,
+                                kicad_layer_files)
 from xtool_core import Mark
 
 
@@ -22,6 +23,35 @@ def test_guess_kicad_names():
     assert r['top_legend'] == 'Board-F_Silkscreen.gbr'
     assert r['bottom_legend'] == 'Board-B_Silkscreen.gbr'
     assert r['drills'] == 'Board-PTH.drl'
+
+
+def test_guess_kicad_mask_paste_and_pth_over_npth():
+    g = ['B-B_Mask.gbr', 'B-F_Mask.gbr', 'B-F_Paste.gbr', 'B-B_Paste.gbr', 'B-F_Cu.gbr']
+    r = guess_layers(g, ['B-NPTH.drl', 'B-PTH.drl'])        # NPTH listed first
+    assert r['top_mask'] == 'B-F_Mask.gbr' and r['bottom_mask'] == 'B-B_Mask.gbr'
+    assert r['top_paste'] == 'B-F_Paste.gbr' and r['bottom_paste'] == 'B-B_Paste.gbr'
+    assert r['top_copper'] == 'B-F_Cu.gbr'
+    assert r['drills'] == 'B-PTH.drl'
+    assert guess_layers(['x.gts', 'x.gbp'], [])['top_mask'] == 'x.gts'
+
+
+def test_kicad_layer_files_skips_empty_layers():
+    import tempfile
+    d = tempfile.mkdtemp()
+    files = {
+        'B-F_Cu.gbr': '%FSLAX46Y46*%\n%ADD10C,0.1*%\nD10*\nX0Y0D02*\nX1000000Y0D01*\nM02*\n',
+        'B-B_Paste.gbr': '%FSLAX46Y46*%\n%MOMM*%\nG04 empty*\nM02*\n',           # header only
+        'B-F_Mask.gbr': '%FSLAX46Y46*%\n%ADD11C,1*%\nD11*\nX0Y0D03*\nM02*\n',
+        'B-PTH.drl': 'M48\nT1C0.8\n%\nT1\nX1.0Y2.0\nM30\n',
+        'B-NPTH.drl': 'M48\n%\nM30\n',                                           # no holes
+        'B-job.gbrjob': '{}', 'notes.txt': 'X1Y1D01*'}
+    for n, txt in files.items():
+        with open(os.path.join(d, n), 'w') as fh:
+            fh.write(txt)
+    gerbers, drills = kicad_layer_files(d)
+    assert [os.path.basename(p) for p in gerbers] == ['B-F_Cu.gbr', 'B-F_Mask.gbr']
+    assert [os.path.basename(p) for p in drills] == ['B-PTH.drl']
+    assert kicad_layer_files(os.path.join(d, 'missing')) == ([], [])
 
 
 def test_guess_protel_and_missing():

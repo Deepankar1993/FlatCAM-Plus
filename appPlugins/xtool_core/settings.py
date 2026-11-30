@@ -6,9 +6,10 @@ COL_PAD = '#FF0000'
 COL_TRACE = '#0000FF'
 COL_OUTLINE = '#00FF00'
 COL_MARK_RING = '#FF00FF'
-COL_MARK_CROSS = '#FFFF00'
 COL_LEGEND = '#000000'
 COL_LABEL = '#00FFFF'
+COL_MASK_OPEN = '#FF8000'
+COL_DRILL_CENTRE = '#8000FF'
 
 MARK_DIA_CHOICES = (0.8, 1.0, 1.2, 3.175)
 
@@ -22,6 +23,14 @@ class XToolSettings:
     mark_dia: float = 3.175
     flip_method: str = 'eye'
     flip_dir: str = 'lr'
+    # score (trace) lines are moved this much further from the copper (laser kerf), mm
+    kerf: float = 0.02
+    # laser starting settings written into job.txt (xTool Studio)
+    engrave_speed: float = 600.0       # mm/s: pad rings, edge band, mark rings
+    engrave_power: float = 90.0        # %
+    score_speed: float = 590.0         # mm/s: trace lines
+    score_power_min: float = 85.0      # %
+    score_power_max: float = 90.0      # %
 
     def n_trace_lines(self) -> int:
         """Number of parallel lines needed to cover the isolation gap."""
@@ -37,6 +46,10 @@ class XToolSettings:
             problems.append(('error', 'Line width must be greater than zero.'))
         if self.step <= 0:
             problems.append(('error', 'Step must be greater than zero.'))
+        if self.kerf < 0:
+            problems.append(('error', 'Kerf offset must not be negative.'))
+        elif self.kerf >= self.gap:
+            problems.append(('error', 'Kerf offset must be smaller than the gap.'))
         if self.gap < self.line_width:
             problems.append(('error', 'Gap must not be smaller than the line width.'))
         elif not (0.20 <= self.gap <= 0.30):

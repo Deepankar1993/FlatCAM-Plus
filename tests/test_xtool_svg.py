@@ -12,14 +12,14 @@ from shapely.geometry import box, LineString, Point
 
 from xtool_core import (Mark, SvgOp, write_svg, mark_ring, mark_cross, mark_extent,
                         text_to_polygons, COL_OUTLINE, COL_TRACE, COL_PAD,
-                        COL_MARK_CROSS, COL_LABEL)
+                        COL_MARK_RING, COL_LABEL)
 
 FRAME = (-5, -5, 75, 55)
 SAMPLE_OPS = [
     SvgOp('op-outline', COL_OUTLINE, box(0, 0, 70, 50).exterior, 'stroke', 0.05),
     SvgOp('op-trace', COL_TRACE, LineString([(1, 1), (20, 1.5e-7)]), 'stroke', 0.05),
     SvgOp('op-pad', COL_PAD, mark_ring(Mark(5, 5), 3.175), 'fill'),
-    SvgOp('op-mark-cross', COL_MARK_CROSS, mark_cross(Mark(5, 5), 3.175), 'stroke', 0.05),
+    SvgOp('op-mark-ring', COL_MARK_RING, mark_ring(Mark(9, 9), 3.175), 'fill'),
     SvgOp('op-label', COL_LABEL, text_to_polygons('W0.10', 2.0, (0, 0)), 'fill'),
 ]
 
@@ -58,7 +58,24 @@ def test_mark_cross_gap_in_centre():
     c = mark_cross(Mark(0, 0), 3.175)
     assert c.intersection(Point(0, 0).buffer(4.175 / 2 - 1e-6)).length < 1e-9
     assert abs(c.length - 2 * ((3.175 + 6) - 4.175)) < 0.01
-    assert mark_extent(Mark(0, 0), 3.175) == (3.175 + 6) / 2
+    # the files draw no crosshair: a mark's extent is its ring (D / 2 + 0.5)
+    assert abs(mark_extent(Mark(0, 0), 3.175) - (3.175 / 2 + 0.5)) < 1e-12
+
+
+def test_repeated_points_removed():
+    from shapely.geometry import Polygon
+    line = LineString([(0, 0), (0, 0), (1, 0), (1, 0.00001), (2, 0), (2, 0)])
+    poly = Polygon([(0, 0), (1, 0), (1, 0), (1, 1), (0, 1), (0, 1)])
+    svg = write_svg([SvgOp('op-trace', COL_TRACE, line, 'stroke', 0.05),
+                     SvgOp('op-pad', COL_PAD, poly, 'fill')], (0, 0, 2, 2))
+    for d in (p.get('d') for p in ET.fromstring(svg).iter() if p.tag.endswith('path')):
+        pts = [s for s in d.replace('Z', '').replace('M', 'L').split('L') if s]
+        assert all(a != b for a, b in zip(pts, pts[1:])), d
+    assert 'M0.0000 2.0000L1.0000 2.0000L2.0000 2.0000"' in svg       # 1e-5 rounds away
+    # a path that collapses to one point is not written at all
+    svg = write_svg([SvgOp('op-trace', COL_TRACE, LineString([(1, 1), (1, 1.00001)]), 'stroke',
+                           0.05)], (0, 0, 2, 2))
+    assert '<g' not in svg
 
 
 def test_text_is_polygons():
@@ -70,7 +87,7 @@ def test_empty_ops_skipped_and_ids_emitted():
     svg = write_svg([SvgOp('op-trace', COL_TRACE, LineString(), 'stroke', 0.05)] + SAMPLE_OPS, FRAME)
     root = ET.fromstring(svg)
     ids = [g.get('id') for g in root if g.tag.endswith('g')]
-    assert ids == ['op-outline', 'op-trace', 'op-pad', 'op-mark-cross', 'op-label']
+    assert ids == ['op-outline', 'op-trace', 'op-pad', 'op-mark-ring', 'op-label']
     empty = write_svg([SvgOp('op-x', COL_TRACE, LineString(), 'stroke', 0.05)], FRAME)
     assert '<g' not in empty
 

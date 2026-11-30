@@ -73,6 +73,25 @@ def test_outline_cut_path_open_outline_warns():
     assert outline_cut_path(None, 1.0, (0, 0)) == ([], None)
 
 
+def test_resolve_out_dir():
+    import os
+    from xtool_core.job import resolve_out_dir
+    proj = os.path.join(os.path.abspath(os.sep), 'boards', 'M2', 'M2-Tests.FlatPrj')
+    base = os.path.dirname(proj)
+    assert resolve_out_dir('xtool-out', proj) == os.path.join(base, 'xtool-out')
+    assert resolve_out_dir('  out/sub  ', proj) == os.path.normpath(os.path.join(base, 'out', 'sub'))
+    assert resolve_out_dir('../shared', proj) == os.path.normpath(os.path.join(base, '..', 'shared'))
+    absolute = os.path.join(os.path.abspath(os.sep), 'elsewhere', 'jobs')
+    assert resolve_out_dir(absolute, proj) == absolute
+    assert resolve_out_dir(absolute, None) == absolute
+    for text, pf in (('', proj), ('   ', proj), ('xtool-out', None), ('xtool-out', '')):
+        try:
+            resolve_out_dir(text, pf)
+        except ValueError:
+            continue
+        raise AssertionError((text, pf))
+
+
 def _run_all():
     fns = [v for k, v in sorted(globals().items())
            if k.startswith("test_") and callable(v)]

@@ -44,10 +44,18 @@ def write_svg(ops, frame):
         return '%s %s' % (_n(c[0] - minx), _n(maxy - c[1]))
 
     def path(coords, close):
-        c = list(coords)
+        """Path data with repeated points removed (compared as written, i.e. at 0.1 um);
+        '' when fewer than 2 (open) or 3 (closed) distinct points remain."""
+        c = []
+        for p in coords:
+            s = pt(p)
+            if not c or s != c[-1]:
+                c.append(s)
         if close and len(c) > 1 and c[0] == c[-1]:
             c = c[:-1]
-        d = 'M' + pt(c[0]) + ''.join('L' + pt(p) for p in c[1:])
+        if len(c) < (3 if close else 2):
+            return ''
+        d = 'M' + c[0] + ''.join('L' + s for s in c[1:])
         return d + ('Z' if close else '')
 
     groups = []
@@ -66,6 +74,7 @@ def write_svg(ops, frame):
             segs += [path(r.coords, True) for p in polys for r in p.interiors]
             attrs = 'fill="none" stroke="%s" stroke-width="%s"' % (op.colour, _n(op.stroke_width))
             pa = ''
+        segs = [d for d in segs if d]
         if not segs:
             continue
         groups.append('<g id=%s %s><path%s d="%s"/></g>'
