@@ -102,15 +102,32 @@ class ToolsXToolPrefGroupUI(OptionsGroupUI):
         laser_grid.addWidget(self.margin_entry, row, 1)
         row += 1
 
-        # Mark diameter
+        # Mark drill / ring / keep-out (no fixed limits: tiny marks on crowded boards, big pin
+        # holes where there is room)
         # NOTE: a double spinner is used here instead of an editable combo because FCComboBox.set_value()
         # only does text matching; the xTool plugin panel offers the 0.8 / 1.0 / 1.2 / 3.175 combo.
-        self.mark_dia_label = FCLabel('%s:' % _("Mark diameter"))
-        self.mark_dia_label.setToolTip(_("Diameter of the alignment marks, in mm.\n"
-                                         "Typical values: 0.8, 1.0, 1.2, 3.175."))
-        self.mark_dia_entry = self._dspin(0.1, 50.0, 0.1, 3)
+        self.mark_dia_label = FCLabel('%s:' % _("Mark drill"))
+        self.mark_dia_label.setToolTip(_("Registration mark hole (drill) diameter, in mm. Default 0.8.\n"
+                                         "Under 0.8 mm works as a visual mark, but thin pins bend."))
+        self.mark_dia_entry = self._dspin(0.001, 1000.0, 0.1, 3)
         laser_grid.addWidget(self.mark_dia_label, row, 0)
         laser_grid.addWidget(self.mark_dia_entry, row, 1)
+        row += 1
+
+        self.mark_ring_label = FCLabel('%s:' % _("Mark copper ring"))
+        self.mark_ring_label.setToolTip(_("Copper ring around the mark hole, in mm. Default 0.3;\n"
+                                          "under 0.3 mm etching may eat it away."))
+        self.mark_ring_entry = self._dspin(0.001, 1000.0, 0.05, 3)
+        laser_grid.addWidget(self.mark_ring_label, row, 0)
+        laser_grid.addWidget(self.mark_ring_entry, row, 1)
+        row += 1
+
+        self.mark_keepout_label = FCLabel('%s:' % _("Mark keep-out"))
+        self.mark_keepout_label.setToolTip(_("Bare keep-out beyond the ring, in mm (burned; no copper or\n"
+                                             "score lines inside). Default 0.5."))
+        self.mark_keepout_entry = self._dspin(0.0, 1000.0, 0.1, 3)
+        laser_grid.addWidget(self.mark_keepout_label, row, 0)
+        laser_grid.addWidget(self.mark_keepout_entry, row, 1)
         row += 1
 
         # Flip method
@@ -123,8 +140,9 @@ class ToolsXToolPrefGroupUI(OptionsGroupUI):
         row += 1
 
         # Flip direction
-        self.flip_dir_label = FCLabel('%s:' % _("Flip direction"))
-        self.flip_dir_label.setToolTip(_("Axis around which the board is flipped."))
+        self.flip_dir_label = FCLabel('%s:' % _("Flip axis"))
+        self.flip_dir_label.setToolTip(_("The bottom layer is mirrored about the board outline's centre\n"
+                                         "line: Left-right = the vertical line, Top-bottom = the horizontal one."))
         self.flip_dir_radio = RadioSet([{'label': _('Left–right'), 'value': 'lr'},
                                         {'label': _('Top–bottom'), 'value': 'tb'}], compact=True)
         laser_grid.addWidget(self.flip_dir_label, row, 0)
@@ -133,11 +151,13 @@ class ToolsXToolPrefGroupUI(OptionsGroupUI):
 
         # Mark placement
         self.mark_place_label = FCLabel('%s:' % _("Mark placement"))
-        self.mark_place_label.setToolTip(_("Where 'Suggest marks' puts the registration marks.\n"
-                                           "Inside if room: in free board space clear of copper and "
-                                           "drills, else outside."))
+        self.mark_place_label.setToolTip(_("Where the registration marks go.\n"
+                                           "Outside: beyond the board outline.\n"
+                                           "Inside (auto): free spots inside the board, found automatically.\n"
+                                           "Manual: positions typed in or picked on the canvas."))
         self.mark_place_radio = RadioSet([{'label': _('Outside'), 'value': 'outside'},
-                                          {'label': _('Inside if room'), 'value': 'inside'}],
+                                          {'label': _('Inside (auto)'), 'value': 'inside'},
+                                          {'label': _('Manual'), 'value': 'manual'}],
                                          compact=True)
         laser_grid.addWidget(self.mark_place_label, row, 0)
         laser_grid.addWidget(self.mark_place_radio, row, 1)

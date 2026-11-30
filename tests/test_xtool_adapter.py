@@ -79,17 +79,18 @@ def test_tools_to_mm():
 
 
 def test_mark_draw_shapes_units():
-    ring, segs = mark_draw_shapes(Mark(10.0, 20.0), 3.175, 1.0)
-    assert abs(ring.bounds[2] - ring.bounds[0] - 4.175) < 1e-2
+    # (drill, ring, keep-out) = (0.8, 0.3, 0.5): the burn spans 2.4 mm, the cross 2 mm more each way
+    ring, segs = mark_draw_shapes(Mark(10.0, 20.0), (0.8, 0.3, 0.5), 1.0)
+    assert abs(ring.bounds[2] - ring.bounds[0] - 2.4) < 1e-2
     assert all(s.geom_type == 'LineString' for s in segs) and len(segs) >= 2
     # inch project: app units are inches, so sizes shrink by 25.4 and the centre is untouched
-    ring_i, segs_i = mark_draw_shapes(Mark(25.4, 50.8), 3.175, 25.4)
-    assert abs((ring_i.bounds[2] - ring_i.bounds[0]) - 4.175 / 25.4) < 1e-3
+    ring_i, segs_i = mark_draw_shapes(Mark(25.4, 50.8), (0.8, 0.3, 0.5), 25.4)
+    assert abs((ring_i.bounds[2] - ring_i.bounds[0]) - 2.4 / 25.4) < 1e-3
     cx = (ring_i.bounds[0] + ring_i.bounds[2]) / 2
     assert abs(cx - 1.0) < 1e-3     # (25.4 mm / 25.4) -- scaled about origin => mark x in inches
     ext = max(max(s.bounds[2] for s in segs_i) - min(s.bounds[0] for s in segs_i),
               max(s.bounds[3] for s in segs_i) - min(s.bounds[1] for s in segs_i))
-    assert abs(ext - 9.175 / 25.4) < 1e-2
+    assert abs(ext - 6.4 / 25.4) < 1e-2
 
 
 def _run_all():

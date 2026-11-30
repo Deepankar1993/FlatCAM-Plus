@@ -11,7 +11,7 @@ from xtool_core.cnc import (to_mm_factor, scale_tools_dict, marks_excellon_tools
                             pp_pause_kind, outline_cut_path)
 from shapely.geometry import MultiLineString, box
 
-REG = Registration(Mark(-3, -3), Mark(73, 53), 'eye', 'lr')
+REG = Registration([Mark(-3, -3), Mark(73, 53)], 'eye', 'lr')
 
 
 def test_inch_project_converts_to_mm():

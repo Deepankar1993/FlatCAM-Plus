@@ -9,8 +9,7 @@ from shapely.geometry import LineString, MultiLineString, Point, box
 from shapely.ops import unary_union
 
 from .isolation import JOIN, classify_copper
-from .job import frame_ops, simplified_lines, simplified_rings
-from .marks import mark_extent
+from .job import frame_ops, mark_size, simplified_lines, simplified_rings
 from .registration import Registration
 from .settings import COL_LABEL, COL_OUTLINE, COL_PAD, COL_TRACE
 from .stroke_font import text_to_polygons
@@ -46,12 +45,12 @@ def _bounds(geoms):
 
 
 def _finish(ops, content, s):
-    """Add the two eye-mode marks and write the SVG. Returns (svg, registration)."""
-    reg = Registration.suggest(content, s.margin, 'eye', 'lr')
-    ops = list(ops) + frame_ops(None, (reg.a, reg.b), s)
+    """Add the four outside marks and write the SVG. Returns (svg, registration)."""
+    reg = Registration.suggest(content, s.margin, 'eye', 'lr', mark_size(s))
+    ops = list(ops) + frame_ops(None, reg.marks, s)
     minx, miny, maxx, maxy = content
-    e = mark_extent(reg.a, s.mark_dia)
-    for m in (reg.a, reg.b):
+    e = mark_size(s).outer
+    for m in reg.marks:
         minx, miny = min(minx, m.x - e), min(miny, m.y - e)
         maxx, maxy = max(maxx, m.x + e), max(maxy, m.y + e)
     return write_svg(ops, (minx, miny, maxx, maxy)), reg
@@ -175,11 +174,11 @@ def _notes(s, reg_scale, reg_grid, reg_corner=None):
            % ', '.join('%.1f' % d for d in PAD_DIAS), '',
            'Colours: %s pad clearance (engrave), %s trace isolation (score), %s scale '
            '(score), %s labels (engrave).' % (COL_PAD, COL_TRACE, COL_OUTLINE, COL_LABEL), '',
-           'Registration marks (diameter %g mm, eye mode) in each SVG:' % s.mark_dia]
+           'Registration marks (%s) in each SVG:' % mark_size(s).text()]
     for name, reg in ((SCALE_NAME, reg_scale), (GRID_NAME, reg_grid), (CORNER_NAME, reg_corner)):
         if reg is not None:
-            out.append('  %s: A (%.4f, %.4f)  B (%.4f, %.4f)' % (
-                name, reg.a.x, reg.a.y, reg.b.x, reg.b.y))
+            out.append('  %s: %s' % (name, '  '.join(
+                '%s (%.4f, %.4f)' % (n, m.x, m.y) for n, m in reg.named())))
     out += ['', 'Read the smallest W/S cell where the copper is cleanly separated and use it '
             'to pick the gap and line width for real boards.',
             'Minimum power: burn %s at a minimum power of %s %% (score layer) and use the '

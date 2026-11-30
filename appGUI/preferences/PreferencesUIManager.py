@@ -579,6 +579,8 @@ class PreferencesUIManager(QtCore.QObject):
             "tools_xtool_score_power_max": self.ui.plugin_pref_form.tools_xtool_group.score_power_max_entry,
             "tools_xtool_margin": self.ui.plugin_pref_form.tools_xtool_group.margin_entry,
             "tools_xtool_mark_dia": self.ui.plugin_pref_form.tools_xtool_group.mark_dia_entry,
+            "tools_xtool_mark_ring": self.ui.plugin_pref_form.tools_xtool_group.mark_ring_entry,
+            "tools_xtool_mark_keepout": self.ui.plugin_pref_form.tools_xtool_group.mark_keepout_entry,
             "tools_xtool_flip_method": self.ui.plugin_pref_form.tools_xtool_group.flip_method_radio,
             "tools_xtool_flip_dir": self.ui.plugin_pref_form.tools_xtool_group.flip_dir_radio,
             "tools_xtool_mark_place": self.ui.plugin_pref_form.tools_xtool_group.mark_place_radio,

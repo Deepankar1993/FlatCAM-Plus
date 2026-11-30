@@ -15,7 +15,8 @@ from shapely.ops import unary_union
 from appTool import AppTool
 from appGUI.GUIElements import (VerticalScrollArea, FCLabel, FCButton, FCFrame, GLay, FCEntry,
                                 FCComboBox, FCDoubleSpinner, RadioSet)
-from appPlugins.xtool_core import (XToolSettings, Registration, Mark, MARK_DIA_CHOICES,
+from appPlugins.xtool_core import (XToolSettings, Registration, Mark, MarkSize, MARK_NAMES,
+                                   MARK_DIA_CHOICES,
                                    BoardInput, guess_layers, kicad_layer_files,
                                    geom_to_mm, tools_to_mm, outline_polygon, drill_holes, keepout_copper, NONE_LABEL,
                                    mark_draw_shapes, build_job, sanitise_name, build_test_patterns)
@@ -90,6 +91,7 @@ class ToolXTool(AppTool):
         # {(top, bottom, drills names, unit factor): (copper [(side, geom_mm)], holes geom_mm)}
         self._keepout_cache = {}
         self._kicad_timer = None
+        self._suggest_error = None
         self._kicad_wait = {'names': set(), 'ticks': 0}
         # True from the moment an export starts until its CNC phase (or failure) is finished:
         # keeps both export buttons disabled whatever the user edits meanwhile
@@ -157,14 +159,14 @@ class ToolXTool(AppTool):
         ui.flip_dir_radio.activated_custom.connect(self.on_registration_mode_changed)
         ui.margin_entry.valueChanged.connect(self.on_registration_mode_changed)
         ui.mark_place_radio.activated_custom.connect(self.on_registration_mode_changed)
-        ui.suggest_button.clicked.connect(self.on_suggest_marks)
+        ui.suggest_button.clicked.connect(lambda: self.on_suggest_marks(force=True))
 
-        ui.ax_entry.editingFinished.connect(lambda: self.on_mark_edited('a'))
-        ui.ay_entry.editingFinished.connect(lambda: self.on_mark_edited('a'))
-        ui.bx_entry.editingFinished.connect(lambda: self.on_mark_edited('b'))
-        ui.by_entry.editingFinished.connect(lambda: self.on_mark_edited('b'))
-        ui.pick_a_button.clicked.connect(lambda: self.on_pick_mark('a'))
-        ui.pick_b_button.clicked.connect(lambda: self.on_pick_mark('b'))
+        for key, (xe, ye, btn) in ui.mark_rows.items():
+            xe.editingFinished.connect(lambda k=key: self.on_mark_edited(k))
+            ye.editingFinished.connect(lambda k=key: self.on_mark_edited(k))
+            btn.clicked.connect(lambda _c=False, k=key: self.on_pick_mark(k))
+        for w in (ui.mark_ring_entry, ui.mark_keepout_entry):
+            w.valueChanged.connect(self.on_mark_dia_changed)
 
         for w in (ui.line_width_entry, ui.step_entry, ui.gap_entry, ui.kerf_entry):
             w.valueChanged.connect(self.update_export_enabled)
@@ -198,6 +200,8 @@ class ToolXTool(AppTool):
             ui.flip_dir_radio.set_value(opts['tools_xtool_flip_dir'])
             ui.mark_place_radio.set_value(opts['tools_xtool_mark_place'])
             self._set_mark_dia(float(opts['tools_xtool_mark_dia']))
+            ui.mark_ring_entry.set_value(float(opts.get('tools_xtool_mark_ring', 0.3)))
+            ui.mark_keepout_entry.set_value(float(opts.get('tools_xtool_mark_keepout', 0.5)))
 
             ui.drill_z_entry.set_value(float(opts['tools_xtool_drill_z']))
             ui.drill_feed_entry.set_value(float(opts['tools_xtool_drill_feed']))
@@ -382,7 +386,7 @@ class ToolXTool(AppTool):
         try:
             mark_dia = float(ui.mark_dia_combo.currentText().replace(',', '.'))
         except ValueError:
-            raise ValueError(_("Mark diameter must be a number."))
+            raise ValueError(_("Mark drill must be a number."))
         opts = self.app.options
         base = XToolSettings()
 
@@ -397,6 +401,9 @@ class ToolXTool(AppTool):
             gap=ui.gap_entry.get_value(),
             margin=ui.margin_entry.get_value(),
             mark_dia=mark_dia,
+            mark_ring=ui.mark_ring_entry.get_value(),
+            mark_keepout=ui.mark_keepout_entry.get_value(),
+            mark_place=ui.mark_place_radio.get_value(),
             flip_method=ui.flip_method_radio.get_value(),
             flip_dir=ui.flip_dir_radio.get_value(),
             kerf=ui.kerf_entry.get_value(),
@@ -408,23 +415,50 @@ class ToolXTool(AppTool):
             score_power_max=opt('tools_xtool_score_power_max', base.score_power_max))
 
     def _read_mark(self, which):
-        xe, ye = (self.ui.ax_entry, self.ui.ay_entry) if which == 'a' else (self.ui.bx_entry, self.ui.by_entry)
+        """Mark ``which`` ('a' .. 'd') from its fields, or None when empty / invalid."""
+        xe, ye, _btn = self.ui.mark_rows[which]
         try:
             return Mark(float(xe.text().replace(',', '.')), float(ye.text().replace(',', '.')))
         except ValueError:
             return None
 
     def _write_mark(self, which, mark):
-        xe, ye = (self.ui.ax_entry, self.ui.ay_entry) if which == 'a' else (self.ui.bx_entry, self.ui.by_entry)
+        xe, ye, _btn = self.ui.mark_rows[which]
+        if mark is None:
+            xe.setText('')
+            ye.setText('')
+            return
         xe.setText('%.4f' % mark.x)
         ye.setText('%.4f' % mark.y)
 
+    def _write_marks(self, reg):
+        """All four mark rows from ``reg`` (rows past its marks are cleared)."""
+        for i, key in enumerate(('a', 'b', 'c', 'd')):
+            self._write_mark(key, reg.marks[i] if i < len(reg.marks) else None)
+
+    def _board_centre(self):
+        info = self._board_info()
+        if info is None:
+            return None
+        b = info[1].bounds
+        return (b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0
+
     def registration_from_ui(self):
-        """Registration from the mark fields, or None while either mark is empty/invalid."""
+        """Registration from the mark fields (A and B required, C and D optional; a blank
+        row is skipped), mirrored about the board centre; None while A or B is missing."""
         a, b = self._read_mark('a'), self._read_mark('b')
         if a is None or b is None:
             return None
-        return Registration(a, b, self.ui.flip_method_radio.get_value(), self.ui.flip_dir_radio.get_value())
+        marks = [a, b] + [m for m in (self._read_mark('c'), self._read_mark('d')) if m is not None]
+        return Registration(marks, self.ui.flip_method_radio.get_value(),
+                            self.ui.flip_dir_radio.get_value(), self._board_centre())
+
+    def mark_size_from_ui(self):
+        dia = self._mark_dia_or_none()
+        if dia is None:
+            return None
+        return MarkSize(dia, self.ui.mark_ring_entry.get_value(),
+                        self.ui.mark_keepout_entry.get_value())
 
     def on_registration_mode_changed(self, *args):
         if self._loading:
@@ -437,42 +471,53 @@ class ToolXTool(AppTool):
         self.draw_marks()
         self.update_export_enabled()
 
-    def on_suggest_marks(self):
+    def on_suggest_marks(self, *args, force=False):
+        """Place the marks for the chosen placement. In manual placement only an explicit
+        click (``force``) does, as a starting point."""
         info = self._board_info()
         if info is None:
             self.draw_marks()
             self.update_export_enabled()
             return
         bounds, poly = info
+        place = self.ui.mark_place_radio.get_value()
+        if place == 'manual' and not force:
+            # manual: the marks are the user's; only a Suggest click seeds them
+            self.draw_marks()
+            self.update_export_enabled()
+            return
+        self._suggest_error = None
         try:
             margin = self.ui.margin_entry.get_value()
             method = self.ui.flip_method_radio.get_value()
             direction = self.ui.flip_dir_radio.get_value()
-            dia = self._mark_dia_or_none()
-            reg = None
-            if self.ui.mark_place_radio.get_value() == 'inside' and dia:
+            size = self.mark_size_from_ui()
+            if size is None:
+                raise ValueError(_("Mark drill must be a number greater than zero."))
+            centre = self._board_centre()
+            if place == 'outside':
+                reg = Registration.suggest(bounds, margin, method, direction, size, centre)
+            else:
                 copper, holes, pours = self._keepout()
-                reg = Registration.suggest_inside(poly, method, direction, dia,
-                                                  copper=copper, holes=holes, pours=pours)
-                if reg is None:
-                    self.app.inform.emit('[WARNING_NOTCL] %s' % _(
-                        "No free space inside the board for the marks: they were placed outside, "
-                        "which cannot be exported while an outline is selected (the SVG frame is the "
-                        "board outline). Reserve two mark spots in the board or move the marks by hand."))
-            if reg is None:
-                reg = Registration.suggest(bounds, margin, method, direction, mark_dia=dia)
-                used = Registration.min_margin(method, dia)
-                if used > margin + 1e-9:
-                    self.app.inform.emit('[WARNING_NOTCL] %s %.2f mm %s' % (
-                        _("Marks suggested with a margin of"), used,
-                        _("so the mark and its crosshair stay off the board.")))
+                reg, warnings = Registration.suggest_inside(
+                    poly, method, direction, size, copper=copper, holes=holes, pours=pours,
+                    gap=self.ui.gap_entry.get_value(), centre=centre)
+                for w in warnings:
+                    self.app.inform.emit('[WARNING_NOTCL] %s' % w)
+        except ValueError as err:
+            # inside placement found no room for 3 marks: say so (with the size that fits),
+            # keep whatever is in the fields
+            self._suggest_error = str(err)
+            self.app.inform.emit('[ERROR_NOTCL] %s' % str(err))
+            self.draw_marks()
+            self.update_export_enabled()
+            return
         except Exception as err:
             log.debug("ToolXTool.on_suggest_marks() --> %s" % str(err))
             self.draw_marks()
             self.update_export_enabled()
             return
-        self._write_mark('a', reg.a)
-        self._write_mark('b', reg.b)
+        self._write_marks(reg)
         self.draw_marks()
         self.update_export_enabled()
 
@@ -483,6 +528,7 @@ class ToolXTool(AppTool):
         if self.ui.mark_place_radio.get_value() == 'inside':
             self.on_suggest_marks()
         else:
+            self.draw_marks()
             self.update_export_enabled()
 
     def _keepout(self):
@@ -530,18 +576,19 @@ class ToolXTool(AppTool):
         self.update_export_enabled()
 
     def _apply_pin_constraint(self, which):
-        """Pin mode: the flip axis comes from mark A, so B is always projected onto it,
-        whichever mark was edited."""
-        if self.ui.flip_method_radio.get_value() != 'pin':
+        """Pin jig: marks A and B sit on the flip line (the board centre line), where the pins
+        go; an edited A or B is projected onto it. C and D are free."""
+        if self.ui.flip_method_radio.get_value() != 'pin' or which not in ('a', 'b'):
             return
-        a, b = self._read_mark('a'), self._read_mark('b')
-        if a is None or b is None:
+        m, centre = self._read_mark(which), self._board_centre()
+        if m is None or centre is None:
             return
-        reg = Registration(a, b, 'pin', self.ui.flip_dir_radio.get_value())
-        new_b = reg.constrain(b)
-        if abs(new_b.x - b.x) > 1e-9 or abs(new_b.y - b.y) > 1e-9:
-            self._write_mark('b', new_b)
-            self.app.inform.emit('[WARNING_NOTCL] %s' % _("Pin jig: mark B was moved onto the flip axis of mark A."))
+        reg = Registration([m, m], 'pin', self.ui.flip_dir_radio.get_value(), centre)
+        new = reg.constrain(m)
+        if abs(new.x - m.x) > 1e-9 or abs(new.y - m.y) > 1e-9:
+            self._write_mark(which, new)
+            self.app.inform.emit('[WARNING_NOTCL] %s %s %s' % (
+                _("Pin jig: mark"), which.upper(), _("was moved onto the flip line.")))
 
     # ------------------------------------------------------------- board info
     def _board_info(self):
@@ -635,8 +682,6 @@ class ToolXTool(AppTool):
         except ValueError as err:
             settings = None
             problems.append(('error', str(err)))
-        if settings is not None and settings.mark_dia <= 0:
-            problems.append(('error', _("Mark diameter must be greater than zero.")))
         return problems, settings
 
     @staticmethod
@@ -661,16 +706,18 @@ class ToolXTool(AppTool):
 
         reg = self.registration_from_ui()
         if reg is None:
-            problems.append(('error', _("Set both registration marks (A and B).")))
+            problems.append(('error', self._suggest_error or
+                             _("Set the registration marks (at least A and B; use 3 or 4).")))
         else:
             info = self._board_info()
-            if info is not None:
+            size = self.mark_size_from_ui()
+            if info is not None and size is not None:
                 copper, holes, pours = self._keepout()
-                # with an outline the SVG frame is the board outline: the marks must be inside it
                 has_outline = self._obj_by_name(self.ui.outline_combo.currentText(), 'gerber') is not None
-                problems += reg.validate(info[1], settings.mark_dia if settings is not None else 0.0,
-                                         copper=copper, holes=holes, pours=pours,
-                                         require_inside=has_outline)
+                place = self.ui.mark_place_radio.get_value()
+                problems += reg.validate(info[1], size, copper=copper, holes=holes, pours=pours,
+                                         require_inside=(place != 'outside') if has_outline else None,
+                                         gap=self.ui.gap_entry.get_value())
 
         exc = self._obj_by_name(self.ui.drills_combo.currentText(), 'excellon')
         if exc is not None:
@@ -697,8 +744,8 @@ class ToolXTool(AppTool):
             parts.append('<span style="color:%s">&#9888; %s</span>' % (_AMBER, m))
         if not errors and reg is not None:
             kind, v = reg.flip_axis()
-            parts.append('<span style="color:%s">&#10003; %s %s = %.2f mm</span>' % (
-                _GREEN, _("Marks set - flip line"), kind, v))
+            parts.append('<span style="color:%s">&#10003; %d %s %s = %.2f mm</span>' % (
+                _GREEN, len(reg.marks), _("marks set - flip line"), kind, v))
         self.ui.status_label.setText('<br>'.join(parts))
 
         ok = not errors
@@ -724,28 +771,25 @@ class ToolXTool(AppTool):
         if reg is None or not self.isVisible():
             self._clear_marks()
             return
-        try:
-            dia = float(self.ui.mark_dia_combo.currentText().replace(',', '.'))
-        except ValueError:
+        size = self.mark_size_from_ui()
+        if size is None:
             self._clear_marks()
             return
-        if dia <= 0:
-            self._clear_marks()
-            return
+        dia = size.drill
 
         f = self.unit_factor
         shapes.clear(update=True)
         tol = 0.01
-        for m in (reg.a, reg.b):
-            ring, segs = mark_draw_shapes(m, dia, f)
+        for m in reg.marks:
+            ring, segs = mark_draw_shapes(m, tuple(size), f)
             shapes.add(shape=ring, layer=0, tolerance=tol, color='#FF00FFFF', face_color='#FF00FFAF',
                        visible=True)
             for seg in segs:
                 shapes.add(shape=seg, layer=0, tolerance=tol, color='#FFD700FF', visible=True)
 
         kind, v = reg.flip_axis()
-        xs = [reg.a.x, reg.b.x]
-        ys = [reg.a.y, reg.b.y]
+        xs = [m.x for m in reg.marks]
+        ys = [m.y for m in reg.marks]
         info = self._board_info()
         if info is not None:
             xs += [info[0][0], info[0][2]]
@@ -769,8 +813,8 @@ class ToolXTool(AppTool):
 
     # ------------------------------------------------------------ canvas picking
     def on_pick_mark(self, which):
-        """Click on the canvas to set mark ``which`` ('a' or 'b')."""
-        if which not in ('a', 'b'):
+        """Click on the canvas to set mark ``which`` ('a' .. 'd')."""
+        if which not in ('a', 'b', 'c', 'd'):
             return
         if self._pick_connected:
             self.on_pick_exit(cancelled=True)
@@ -1397,7 +1441,8 @@ class XToolUI:
 
         # ---------------------------------------------------------------- registration
         grid = section(_("Registration marks"),
-                       _("Two marks that align the CNC and re-align the board after flipping it."))
+                       _("Three or four marks that align the CNC and re-align the board after\n"
+                         "flipping it. Keep the pattern lopsided so a wrong flip shows."))
         self.flip_method_radio = RadioSet([{'label': _('Align by eye'), 'value': 'eye'},
                                            {'label': _('Pin jig'), 'value': 'pin'}], compact=True)
         self.flip_dir_radio = RadioSet([{'label': _('Left-Right'), 'value': 'lr'},
@@ -1407,45 +1452,66 @@ class XToolUI:
                          "Pin jig: both marks on the flip axis so the holes drop onto the same pins."))
         grid.addWidget(lbl, 0, 0)
         grid.addWidget(self.flip_method_radio, 0, 1, 1, 3)
-        lbl = FCLabel('%s:' % _("Flip direction"))
+        lbl = FCLabel('%s:' % _("Flip axis"))
+        lbl.setToolTip(_("The bottom layer is mirrored about the board outline's centre line:\n"
+                         "Left-Right = the vertical line (X axis value), Top-Bottom = the horizontal line."))
         grid.addWidget(lbl, 1, 0)
         grid.addWidget(self.flip_dir_radio, 1, 1, 1, 3)
 
-        self.ax_entry, self.ay_entry = FCEntry(), FCEntry()
-        self.bx_entry, self.by_entry = FCEntry(), FCEntry()
-        self.pick_a_button = FCButton(_("Pick on canvas"))
-        self.pick_b_button = FCButton(_("Pick on canvas"))
-        for r, (name, xe, ye, btn) in enumerate((('A', self.ax_entry, self.ay_entry, self.pick_a_button),
-                                                 ('B', self.bx_entry, self.by_entry, self.pick_b_button)), 2):
-            grid.addWidget(FCLabel('%s %s [mm]:' % (_("Mark"), name)), r, 0)
+        self.mark_rows = {}
+        for r, name in enumerate(MARK_NAMES, 2):
+            xe, ye = FCEntry(), FCEntry()
+            btn = FCButton(_("Pick on canvas"))
+            self.mark_rows[name.lower()] = (xe, ye, btn)
+            lbl = FCLabel('%s %s [mm]:' % (_("Mark"), name))
+            if name in ('C', 'D'):
+                lbl.setToolTip(_("Optional (leave both fields empty to skip), but use at least 3 marks."))
+            grid.addWidget(lbl, r, 0)
             grid.addWidget(xe, r, 1)
             grid.addWidget(ye, r, 2)
             grid.addWidget(btn, r, 3)
-        grid.addWidget(FCLabel('X / Y'), 4, 1, 1, 2)
+        # old attribute names (A, B) kept for scripts and tests
+        self.ax_entry, self.ay_entry, self.pick_a_button = self.mark_rows['a']
+        self.bx_entry, self.by_entry, self.pick_b_button = self.mark_rows['b']
+        grid.addWidget(FCLabel('X / Y'), 6, 1, 1, 2)
 
-        self.margin_entry = spin(0.0, 100.0, 0.5, 2)
-        grid.addWidget(FCLabel('%s [mm]:' % _("Margin")), 5, 0)
-        grid.addWidget(self.margin_entry, 5, 1)
         self.mark_dia_combo = FCComboBox()
         self.mark_dia_combo.setEditable(True)
         self.mark_dia_combo.addItems([('%g' % d) for d in MARK_DIA_CHOICES])
-        grid.addWidget(FCLabel('%s [mm]:' % _("Mark dia")), 5, 2)
-        grid.addWidget(self.mark_dia_combo, 5, 3)
+        self.mark_dia_combo.setToolTip(_("Mark hole (drill) diameter [mm]. Default 0.8; any size.\n"
+                                         "Under 0.8 mm is fine for a visual mark, but thin pins bend."))
+        self.mark_ring_entry = spin(0.0, 1000.0, 0.05, 3)
+        self.mark_ring_entry.setToolTip(_("Copper ring left around the hole [mm]. Default 0.3;\n"
+                                          "under 0.3 mm etching may eat it away."))
+        self.mark_keepout_entry = spin(0.0, 1000.0, 0.1, 3)
+        self.mark_keepout_entry.setToolTip(_("Bare keep-out beyond the ring [mm], burned by the laser.\n"
+                                             "No copper or score line may enter it. Default 0.5."))
+        grid.addWidget(FCLabel('%s [mm]:' % _("Mark drill")), 7, 0)
+        grid.addWidget(self.mark_dia_combo, 7, 1)
+        grid.addWidget(FCLabel('%s:' % _("Ring")), 7, 2)
+        grid.addWidget(self.mark_ring_entry, 7, 3)
+        grid.addWidget(FCLabel('%s [mm]:' % _("Keep-out")), 8, 0)
+        grid.addWidget(self.mark_keepout_entry, 8, 1)
+        self.margin_entry = spin(0.0, 100.0, 0.5, 2)
+        self.margin_entry.setToolTip(_("Outside placement: gap between the board and the marks [mm]."))
+        grid.addWidget(FCLabel('%s:' % _("Margin")), 8, 2)
+        grid.addWidget(self.margin_entry, 8, 3)
         self.mark_place_radio = RadioSet([{'label': _('Outside'), 'value': 'outside'},
-                                          {'label': _('Inside if room'), 'value': 'inside'}],
+                                          {'label': _('Inside (auto)'), 'value': 'inside'},
+                                          {'label': _('Manual'), 'value': 'manual'}],
                                          compact=True)
         lbl = FCLabel('%s:' % _("Placement"))
-        lbl.setToolTip(_("Where 'Suggest marks' puts the marks.\n"
-                         "Inside if room: in free board space, as far apart as the board allows,\n"
-                         "with 1 mm from the mark ring to copper, drills and the board edge\n"
-                         "(the mark holes stay in the finished board); outside when there is no room.\n"
-                         "Outside: on the stock around the board, at the margin. Only for jobs\n"
-                         "without an outline layer: with an outline the SVG frame is the board\n"
-                         "outline, so outside marks cannot be exported."))
-        grid.addWidget(lbl, 6, 0)
-        grid.addWidget(self.mark_place_radio, 6, 1, 1, 3)
+        lbl.setToolTip(_("Outside: beyond the board outline; A and B on the centre line along the\n"
+                         "flip axis, one beyond each end, C and D near two opposite corners.\n"
+                         "Inside (auto): free spots inside the outline, the mark and keep-out clear of\n"
+                         "copper (plus the isolation gap) on both layers and of holes, 1 mm from the\n"
+                         "edge, spread out and lopsided. Needs room for 3 marks at the set size, else\n"
+                         "it says so and suggests the largest size that fits.\n"
+                         "Manual: type X/Y or pick on the canvas; every mark is checked."))
+        grid.addWidget(lbl, 9, 0)
+        grid.addWidget(self.mark_place_radio, 9, 1, 1, 3)
         self.suggest_button = FCButton(_("Suggest marks"))
-        grid.addWidget(self.suggest_button, 7, 0, 1, 4)
+        grid.addWidget(self.suggest_button, 10, 0, 1, 4)
 
         self.status_label = QtWidgets.QLabel()
         self.status_label.setWordWrap(True)

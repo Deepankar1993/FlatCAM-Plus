@@ -18,8 +18,8 @@ from xtool_core import XToolSettings, Registration, Mark
 from xtool_core.job import (BoardInput, build_job, alignment_preamble, sanitise_name,
                             job_files_for, stale_files, board_bounds)
 
-# marks inside the board (the SVG frame is the board outline); flip line x = 35
-REG = Registration((5, 5), (65, 45), 'eye', 'lr')
+# four lopsided marks inside the 70 x 50 board; flip line x = 35 (the outline centre)
+REG = Registration([(5, 5), (65, 45), (5, 45), (65, 20)], 'eye', 'lr')
 
 _FLASH = {'solid': Point(10, 10).buffer(0.8), 'follow': Point(10, 10)}
 _LS = LineString([(15, 10), (50, 10)])
@@ -250,13 +250,14 @@ def test_score_lines_kept_apart():
 def test_job_notes_content():
     t = build_job(INPUT_DOUBLE, XToolSettings(), REG, 'v').files['demo_job.txt']
     for s in ('Drill marks only', 'Flip', 'Etch', 'flip back to top up', 'ringed',
-              'scored instead of ringed', 'switch off', '#FF00FF', 'Mark B', '6 trace lines'):
+              'merged into the copper and scored', 'switch off', '#FF00FF', 'Mark B', '6 trace lines'):
         assert s.lower() in t.lower(), s
 
 
 def test_alignment_preamble():
     p = alignment_preamble(REG)
-    assert p.count('M0') == 2 and 'X60.0000 Y40.0000' in p and '{SAFE_Z}' in p
+    assert p.count('M0') == 4 and 'X60.0000 Y40.0000' in p and '{SAFE_Z}' in p
+    assert 'mark D' in p and 'X60.0000 Y15.0000' in p
 
 
 def test_empty_copper_rejected():
@@ -265,9 +266,9 @@ def test_empty_copper_rejected():
 
 
 def test_build_job_without_outline():
-    reg = Registration((-3, -3), (73, 53), 'eye', 'lr')     # no outline: marks outside are fine
+    reg = Registration([(-3, -3), (73, 53)], 'eye', 'lr')   # no outline: marks outside are fine
     r = build_job(INPUT_NO_OUTLINE, XToolSettings(), reg, 'v')
-    e = 3.175 / 2 + 0.5                                       # frame = copper bounds + mark rings
+    e = 0.4 + 0.3 + 0.5                                       # frame = copper bounds + marks
     assert r.stats['top_frame'] == (-3 - e, -3 - e, 73 + e, 53 + e), r.stats['top_frame']
     assert 'id="op-outline"' not in r.files['demo_F_Cu_laser.svg']
     assert 'op-mark-ring' in r.files['demo_F_Cu_laser.svg']
@@ -315,7 +316,7 @@ def test_bottom_legend_single_sided_documents_bottom_marks():
     r = build_job(_inp(bottom_legend=LEGEND), XToolSettings(), REG, 'v')
     assert 'demo_B_Silkscreen_legend.svg' in r.files and 'demo_B_Cu_laser.svg' not in r.files
     t = r.files['demo_job.txt']
-    assert 'Bottom legend file' in t and 'mirrored board (65.0000, 5.0000)' in t
+    assert 'Bottom files (mirrored positions)' in t and 'mirrored board (65.0000, 5.0000)' in t
     assert 'Laser bottom' not in t
 
 
@@ -325,18 +326,17 @@ def test_bottom_table_column_label():
 
 
 def test_bottom_marks_all_modes():
-    cases = [('eye', 'lr', (5, 5), (65, 45)), ('eye', 'tb', (5, 5), (65, 45)),
-             ('pin', 'lr', (35, 5), (35, 45)), ('pin', 'tb', (5, 25), (65, 25))]
-    for method, d, a, b in cases:
-        reg = Registration(a, b, method, d)
+    # the bottom side is mirrored about the outline centre (35, 25) on the flip axis
+    cases = [('eye', 'lr', [(5, 5), (65, 45), (5, 45), (65, 20)]),
+             ('eye', 'tb', [(5, 5), (65, 45), (5, 45), (65, 20)]),
+             ('pin', 'lr', [(35, 5), (35, 45), (5, 45), (65, 20)]),
+             ('pin', 'tb', [(5, 25), (65, 25), (5, 45), (60, 5)])]
+    for method, d, pts in cases:
+        reg = Registration(pts, method, d)
         r = build_job(INPUT_DOUBLE, XToolSettings(), reg, 'v')
-        for m in (a, b):
-            if d == 'lr':
-                v = a[0] if method == 'pin' else (a[0] + b[0]) / 2.0
-                exp = (2 * v - m[0], m[1])
-            else:
-                v = a[1] if method == 'pin' else (a[1] + b[1]) / 2.0
-                exp = (m[0], 2 * v - m[1])
+        assert not [w for w in r.warnings if 'Mark' in w or 'mark' in w], (method, d, r.warnings)
+        for m in pts:
+            exp = (70 - m[0], m[1]) if d == 'lr' else (m[0], 50 - m[1])
             assert svg_has_mark_at(r.files['demo_B_Cu_laser.svg'], exp,
                                    r.stats['bottom_frame']), (method, d, m)
 
@@ -351,12 +351,12 @@ def test_empty_bottom_copper_rejected():
 
 
 def test_mark_outside_or_on_board_edge_rejected():
-    for reg in (Registration((-3, -3), (73, 53), 'eye', 'lr'),      # outside: not in the frame
-                Registration((2, 2), (65, 45), 'eye', 'lr')):       # ring within 1 mm of the edge
+    for reg in (Registration([(-3, -3), (73, 53), (5, 45)], 'eye', 'lr'),   # outside, inside placement
+                Registration([(2, 2), (65, 45), (5, 45)], 'eye', 'lr')):    # keep-out within 1 mm of the edge
         with pytest_raises(ValueError):
             build_job(INPUT_TOP_ONLY, XToolSettings(), reg, 'v')
-    build_job(INPUT_TOP_ONLY, XToolSettings(mark_dia=0.8),
-              Registration((2, 2), (65, 45), 'eye', 'lr'), 'v')    # small mark fits
+    build_job(INPUT_TOP_ONLY, XToolSettings(mark_dia=0.4, mark_ring=0.2, mark_keepout=0.2),
+              Registration([(2, 2), (65, 45), (5, 45)], 'eye', 'lr'), 'v')    # small mark fits
 
 
 def _raises(inp, reg, needle):
@@ -369,37 +369,39 @@ def _raises(inp, reg, needle):
 
 
 def test_mark_near_copper_is_error():
-    pad = {'solid': Point(5, 8.5).buffer(0.8), 'follow': Point(5, 8.5)}
+    pad = {'solid': Point(5, 6.6).buffer(0.8), 'follow': Point(5, 6.6)}
     near = {'10': {'type': 'C', 'geometry': [pad]}}
-    reg = REG                                   # pad edge 2.7 mm from mark A: ring + 1 mm = 3.09
-    _raises(_inp(top_copper=COPPER, bottom_copper=near), reg, 'Mark A is within 1 mm of the bottom copper')
+    reg = REG                         # pad edge 0.8 mm from mark A: mark 1.2 + gap 0.25 = 1.45
+    _raises(_inp(top_copper=COPPER, bottom_copper=near), reg,
+            'Mark A: its keep-out (plus the 0.25 mm isolation gap) is not clear of the bottom copper')
     assert not any('copper' in m for m in build_job(INPUT_TOP_ONLY, XToolSettings(), REG, 'v').warnings)
 
 
 def test_no_crosshair_keepout():
     ls = LineString([(20, 8.5), (50, 8.5)])
     trace = {'10': {'type': 'C', 'geometry': [{'solid': ls.buffer(0.15), 'follow': ls}]}}
-    reg = Registration((35, 5), (35, 45), 'pin', 'lr')   # the old crosshair arm would reach the trace
+    reg = Registration([(35, 5), (35, 45), (5, 45), (65, 20)], 'pin', 'lr')
     r = build_job(_inp(top_copper=trace), XToolSettings(), reg, 'v')
     assert not r.warnings, r.warnings
 
 
 def test_inside_marks_in_free_space_export():
     # COPPER spans x 9.2..50.15, y 9.2..10.8 on a 70 x 50 board: corners (5, 40) / (65, 45) are free
-    reg = Registration((5, 40), (65, 45), 'eye', 'lr')
+    reg = Registration([(5, 40), (65, 45), (5, 5), (65, 20)], 'eye', 'lr')
     res = build_job(INPUT_DOUBLE, XToolSettings(), reg, 'v')
     assert not any('Mark' in m for m in res.warnings), res.warnings
     assert 'demo_F_Cu_laser.svg' in res.files
 
 
 def test_inside_mark_on_drill_is_error():
-    reg = Registration((5, 40), (65, 45), 'eye', 'lr')
-    _raises(_inp(drills=[(0.8, [Mark(5, 42)])]), reg, 'Mark A is within 1 mm of a drill hole')
+    reg = Registration([(5, 40), (65, 45), (5, 5), (65, 20)], 'eye', 'lr')
+    _raises(_inp(drills=[(0.8, [Mark(5, 41.5)])]), reg, 'Mark A: its keep-out overlaps a drill hole')
 
 
 def test_inside_mark_on_copper_is_error():
-    reg = Registration((30, 10), (65, 45), 'eye', 'lr')       # right on the trace
-    _raises(INPUT_TOP_ONLY, reg, 'Mark A is within 1 mm of the top copper')
+    reg = Registration([(30, 10), (65, 45), (5, 45)], 'eye', 'lr')       # right on the trace
+    _raises(INPUT_TOP_ONLY, reg, 'Mark A: its keep-out (plus the 0.25 mm isolation gap) is not '
+                                 'clear of the top copper')
 
 
 def test_simplified_isolation_within_tolerance():
@@ -427,7 +429,7 @@ def test_simplified_isolation_within_tolerance():
 
 
 def test_job_notes_without_outline():
-    reg = Registration((-3, -3), (73, 53), 'eye', 'lr')
+    reg = Registration([(-3, -3), (73, 53)], 'eye', 'lr')
     t = build_job(INPUT_NO_OUTLINE, XToolSettings(), reg, 'v').files['demo_job.txt']
     assert 'outline G-code was not generated' in t and 'CNC demo_outline.nc' not in t
     t = build_job(INPUT_TOP_ONLY, XToolSettings(), REG, 'v').files['demo_job.txt']

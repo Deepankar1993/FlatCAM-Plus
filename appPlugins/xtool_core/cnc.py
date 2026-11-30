@@ -38,11 +38,11 @@ def _tool(dia, pts, ox, oy):
 
 
 def marks_excellon_tools(reg, dia, board_drills, offset, marks_only=False):
-    """Excellon ``tools`` dict: tool 1 = the two marks at ``dia``, then the board drills
+    """Excellon ``tools`` dict: tool 1 = every mark at ``dia``, then the board drills
     (``[(dia, [Mark, ...]), ...]``). Every point is translated by ``offset``
     (normally ``(-a.x, -a.y)`` so mark A lands on the origin)."""
     ox, oy = offset
-    tools = {1: _tool(dia, (reg.a, reg.b), ox, oy)}
+    tools = {1: _tool(dia, reg.marks, ox, oy)}
     if not marks_only:
         n = 2
         for d, pts in board_drills:
@@ -66,12 +66,10 @@ def pause_preamble(reg, safe_z, pp_name):
     """Alignment preamble with the safe Z filled in, a mark comment header and, for
     preprocessors without M0, each pause replaced by a comment plus a long dwell."""
     ax, ay = reg.a.x, reg.a.y
-    bx, by = reg.b.x - ax, reg.b.y - ay
-    header = [
-        '(xTool job: zero X/Y on mark A; all coordinates are relative to mark A, in mm)',
-        '(Mark A: board %.4f, %.4f -> G-code 0.0000, 0.0000)' % (ax, ay),
-        '(Mark B: board %.4f, %.4f -> G-code %.4f, %.4f)' % (reg.b.x, reg.b.y, bx, by),
-    ]
+    header = ['(xTool job: zero X/Y on mark A; all coordinates are relative to mark A, in mm)']
+    for name, m in reg.named():
+        header.append('(Mark %s: board %.4f, %.4f -> G-code %.4f, %.4f)'
+                      % (name, m.x, m.y, m.x - ax, m.y - ay))
     body = alignment_preamble(reg).replace('{SAFE_Z}', '%.4f' % float(safe_z))
     if pp_pause_kind(pp_name) == 'dwell':
         lines = []

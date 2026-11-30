@@ -13,8 +13,8 @@ from shapely.ops import polygonize, unary_union
 
 from .isolation import (MIN_SCORE_SPACING, classify_copper, drop_close_lines, edge_band,
                         pad_rings, split_pours, trace_lines)
-from .marks import mark_outer_radius, mark_ring
-from .registration import MARK_COPPER_CLEARANCE, Mark
+from .marks import mark_burn, mark_outer_radius
+from .registration import Mark, as_size
 from .settings import (COL_DRILL_CENTRE, COL_LABEL, COL_LEGEND, COL_MARK_RING, COL_MASK_OPEN,
                        COL_OUTLINE, COL_PAD, COL_TRACE)
 from .svg_writer import SvgOp, write_svg
@@ -150,17 +150,14 @@ def stale_files(existing, board, expected):
 
 
 def alignment_preamble(reg):
-    """G-code (mark-A-origin coordinates) that checks the board over marks A and B."""
-    bx, by = reg.b.x - reg.a.x, reg.b.y - reg.a.y
-    return '\n'.join([
-        '(xTool job: alignment check)',
-        'G0 Z{SAFE_Z}',
-        'G0 X0.0000 Y0.0000',
-        'M0 (Check spindle over mark A)',
-        'G0 X%.4f Y%.4f' % (bx, by),
-        'M0 (Check spindle over mark B)',
-        'G0 X0.0000 Y0.0000',
-    ]) + '\n'
+    """G-code (mark-A-origin coordinates) that checks the board over every mark."""
+    lines = ['(xTool job: alignment check)', 'G0 Z{SAFE_Z}', 'G0 X0.0000 Y0.0000',
+             'M0 (Check spindle over mark A)']
+    for name, m in reg.named()[1:]:
+        lines += ['G0 X%.4f Y%.4f' % (m.x - reg.a.x, m.y - reg.a.y),
+                  'M0 (Check spindle over mark %s)' % name]
+    lines.append('G0 X0.0000 Y0.0000')
+    return '\n'.join(lines) + '\n'
 
 
 def _outline_polygon(outline):
@@ -181,17 +178,29 @@ def _outline_polygon(outline):
 outline_polygon = _outline_polygon     # public name for the plugin UI
 
 
+def mark_size(s):
+    """MarkSize of the settings."""
+    return as_size((s.mark_dia, getattr(s, 'mark_ring', 0.3), getattr(s, 'mark_keepout', 0.5)))
+
+
+def marks_burn(marks, s):
+    """What the laser burns for the marks: each hole disc plus its keep-out annulus (the
+    copper ring between them is kept)."""
+    z = mark_size(s)
+    return MultiPolygon([p for m in marks
+                         for p in getattr(mark_burn(m, *z), 'geoms', [mark_burn(m, *z)])])
+
+
 def frame_ops(outline, marks, s, mirror=None, mirror_pt=None):
-    """Outline (if any) plus the mark rings (no crosshairs); mirror callables default to
-    identity."""
+    """Outline (if any) plus the marks (hole + keep-out burned, no crosshairs); mirror
+    callables default to identity."""
     mirror = mirror or (lambda g: g)
     mirror_pt = mirror_pt or (lambda p: Mark(*p))
     ops = []
     if _nonempty(outline):
         ops.append(SvgOp('op-outline', COL_OUTLINE, mirror(outline), 'stroke', s.line_width))
     ms = [mirror_pt(m) for m in marks]
-    ops.append(SvgOp('op-mark-ring', COL_MARK_RING,
-                     MultiPolygon([mark_ring(m, s.mark_dia) for m in ms]), 'fill'))
+    ops.append(SvgOp('op-mark-ring', COL_MARK_RING, marks_burn(ms, s), 'fill'))
     return ops
 
 
@@ -207,20 +216,27 @@ def simplified_lines(parts, s):
                             MIN_SCORE_SPACING)
 
 
-def mark_keepout(marks, mark_dia):
-    """Discs that the edge band leaves alone: each mark ring plus MARK_COPPER_CLEARANCE."""
-    r = mark_outer_radius(mark_dia) + MARK_COPPER_CLEARANCE
+def mark_keepout(marks, s):
+    """Discs (mark + keep-out) that the edge band, pad rings and score lines leave alone:
+    the mark draws its own burn, and its copper ring must stay whole."""
+    r = mark_size(s).outer
     return unary_union([Point(m.x, m.y).buffer(r, 64) for m in marks])
 
 
-def _side_ops(parts, outline, marks, s, mirror, mirror_pt, band=None):
-    """Laser-file ops for one side: pads, edge band, traces, outline, marks."""
-    ops = [SvgOp('op-pad', COL_PAD, mirror(simplified_rings(parts, s)), 'fill')]
+def _side_ops(parts, outline, marks, s, mirror, mirror_pt, band=None, keep_out=None):
+    """Laser-file ops for one side: pads, edge band, traces, outline, marks. Pad rings and
+    score lines are clipped off ``keep_out`` (the marks), in unmirrored coordinates."""
+    rings, lines = simplified_rings(parts, s), simplified_lines(parts, s)
+    if _nonempty(keep_out):
+        if _nonempty(rings) and rings.intersects(keep_out):
+            rings = rings.difference(keep_out)
+        if _nonempty(lines) and lines.intersects(keep_out):
+            lines = lines.difference(keep_out)
+    ops = [SvgOp('op-pad', COL_PAD, mirror(rings), 'fill')]
     if _nonempty(band):
         ops.append(SvgOp('op-edge-band', COL_PAD,
                          mirror(band.simplify(SIMPLIFY_TOL, preserve_topology=True)), 'fill'))
-    ops.append(SvgOp('op-trace', COL_TRACE, mirror(simplified_lines(parts, s)), 'stroke',
-                     s.line_width))
+    ops.append(SvgOp('op-trace', COL_TRACE, mirror(lines), 'stroke', s.line_width))
     ops.extend(frame_ops(outline, marks, s, mirror, mirror_pt))
     return ops
 
@@ -259,7 +275,7 @@ def _marks_table(reg, frame, label, mirror_pt=None):
     board_col = 'mirrored board' if mirror_pt else 'board'
     lines = ['%s (SVG frame %s,%s .. %s,%s):' % (label, _fmt(frame[0]), _fmt(frame[1]),
                                                  _fmt(frame[2]), _fmt(frame[3]))]
-    for name, m in (('A', reg.a), ('B', reg.b)):
+    for name, m in reg.named():
         p = mirror_pt(m) if mirror_pt else m
         lines.append('  Mark %s: %s (%s, %s)  G-code (%s, %s)  SVG (%s, %s)' % (
             name, board_col, _fmt(p.x), _fmt(p.y),
@@ -281,15 +297,29 @@ def _notes(board, s, reg, version, top_frame, bottom_frame, double, stats, has_l
            'Sides: %s' % ('double-sided' if double else 'single-sided (top)'),
            'Flip method: %s, direction %s' % (
                reg.method, 'left-right' if reg.direction == 'lr' else 'top-bottom'),
-           'Flip line: %s = %s mm (board coordinates)' % (axis, _fmt(val)), '',
-           'REGISTRATION MARKS (diameter %g mm)' % s.mark_dia]
+           'Flip line: %s = %s mm (board coordinates): the board outline centre line; '
+           'the bottom files are mirrored about it' % (axis, _fmt(val)), '',
+           'REGISTRATION MARKS',
+           'Placement: %s' % {'outside': 'outside the board outline',
+                              'inside': 'inside the board, automatic',
+                              'manual': 'inside the board, manual'}.get(
+               getattr(s, 'mark_place', 'inside'), getattr(s, 'mark_place', 'inside')),
+           'Flip axis: %s' % ('vertical line (left-right flip)' if reg.direction == 'lr'
+                              else 'horizontal line (top-bottom flip)'),
+           'Mark size: drill %g mm, copper ring %g mm (%g mm across), keep-out %g mm '
+           '(%g mm across in all)' % (
+               mark_size(s).drill, mark_size(s).ring,
+               mark_size(s).drill + 2 * mark_size(s).ring, mark_size(s).keepout,
+               2 * mark_size(s).outer),
+           'Marks: %d (%s); the laser burns the hole and the keep-out, the ring stays copper'
+           % (len(reg.marks), ', '.join(n for n, _m in reg.named()))]
     out += _marks_table(reg, top_frame, 'Top files')
     out.append('G-code and the Excellon copy (%s_%s) use mark-A coordinates: zero on mark A; '
-               'jog to Mark B to confirm rotation.' % (board, SUFFIX_DRILL_DRL))
-    if bottom_frame is not None:
-        label = ('Bottom files (mirrored positions)' if double else
-                 'Bottom legend file (mirrored positions)')
-        out += _marks_table(reg, bottom_frame, label, reg.mirror_point)
+               'the program pauses over every other mark to confirm rotation.'
+               % (board, SUFFIX_DRILL_DRL))
+    out += _marks_table(reg, bottom_frame if bottom_frame is not None
+                        else tuple(reg.mirror_geom(box(*top_frame)).bounds),
+                        'Bottom files (mirrored positions)', reg.mirror_point)
     out += ['', 'FILES (KiCad layer, mirror state)']
     for name in svg_names:
         layer, mirrored = SVG_LAYERS.get(name[len(board) + 1:], ('?', False))
@@ -327,9 +357,9 @@ def _notes(board, s, reg, version, top_frame, bottom_frame, double, stats, has_l
     for side in ('top', 'bottom'):
         if side in stats:
             st = stats[side]
-            out.append('  %s: %d pads detected as flashes (ringed), %d region pads '
-                       'scored instead of ringed' % (side.capitalize(), st['n_flash_pads'],
-                                                      st['n_region_pads']))
+            out.append('  %s: %d pads detected as flashes (ringed), %d small filled regions '
+                       '(teardrops, pads drawn as regions) merged into the copper and scored'
+                       % (side.capitalize(), st['n_flash_pads'], st['n_region_pads']))
     out += ['', 'SEQUENCE']
     steps = [
         'Laser top (%s_%s, F_Cu; marks show as rings in the paint).' % (board, SUFFIX_TOP_LASER),
@@ -398,25 +428,29 @@ def build_job(inp, s, reg, version):
     # bottom copper unmirrored: the mark hole goes straight through the board
     copper_by_side, pours_by_side = keepout_copper(inp.top_copper, inp.bottom_copper)
     has_outline_poly = _nonempty(outline_poly)
-    reg_problems = reg.validate(board_poly, s.mark_dia, copper=copper_by_side,
+    bb = board_poly.bounds
+    # the bottom side is mirrored about the board outline's centre line on the flip axis
+    reg = reg.with_centre(((bb[0] + bb[2]) / 2.0, (bb[1] + bb[3]) / 2.0))
+    reg_problems = reg.validate(board_poly, mark_size(s), copper=copper_by_side,
                                 holes=drill_holes(inp.drills), pours=pours_by_side,
-                                require_inside=has_outline_poly)
+                                require_inside=(getattr(s, 'mark_place', 'inside') != 'outside'
+                                                if has_outline_poly else None),
+                                gap=s.gap)
     for sev, msg in list(s.validate()) + list(reg_problems):
         if sev == 'error':
             raise ValueError(msg)
         warnings.append(msg)
 
-    marks = (reg.a, reg.b)
-    # the SVG frame is the board outline exactly (the marks are inside the board); without an
-    # outline it is the copper bounds grown to take in the mark rings
+    marks = tuple(reg.marks)
+    # the SVG frame: the board (outline, else copper) bounds grown to take in the marks
+    # (inside marks change nothing; outside marks widen it)
     minx, miny, maxx, maxy = bounds
-    if not has_outline_poly:
-        for m in marks:
-            e = mark_outer_radius(s.mark_dia)
-            minx, miny = min(minx, m.x - e), min(miny, m.y - e)
-            maxx, maxy = max(maxx, m.x + e), max(maxy, m.y + e)
+    e = mark_size(s).outer
+    for m in marks:
+        minx, miny = min(minx, m.x - e), min(miny, m.y - e)
+        maxx, maxy = max(maxx, m.x + e), max(maxy, m.y + e)
     top_frame = (minx, miny, maxx, maxy)
-    keep_out = mark_keepout(marks, s.mark_dia)
+    keep_out = mark_keepout(marks, s)
 
     def band_for(side):
         pours = dict(pours_by_side).get(side)
@@ -441,7 +475,7 @@ def build_job(inp, s, reg, version):
     stats = {'top_frame': top_frame, 'bottom_frame': None, 'n_trace_lines': s.n_trace_lines()}
 
     band = band_for('top')
-    ops = _side_ops(top_parts, inp.outline, marks, s, ident, ident_pt, band)
+    ops = _side_ops(top_parts, inp.outline, marks, s, ident, ident_pt, band, keep_out)
     files['%s_%s' % (board, SUFFIX_TOP_LASER)] = write_svg(ops, top_frame)
     stats['top'] = {'n_flash_pads': top_parts.n_flash_pads,
                     'n_region_pads': top_parts.n_region_pads, 'edge_band': _nonempty(band)}
@@ -463,7 +497,7 @@ def build_job(inp, s, reg, version):
     if double:
         band = band_for('bottom')
         ops = _side_ops(bottom_parts, inp.outline, marks, s, reg.mirror_geom, reg.mirror_point,
-                        band)
+                        band, keep_out)
         files['%s_%s' % (board, SUFFIX_BOTTOM_LASER)] = write_svg(ops, bottom_frame)
         stats['bottom'] = {'n_flash_pads': bottom_parts.n_flash_pads,
                            'n_region_pads': bottom_parts.n_region_pads,
