@@ -14,9 +14,9 @@ from shapely.ops import polygonize, unary_union
 from .isolation import (MIN_SCORE_SPACING, classify_copper, drop_close_lines, edge_band,
                         pad_rings, split_pours, trace_lines)
 from .marks import mark_burn, mark_outer_radius
-from .registration import Mark, as_size
+from .registration import Mark, as_size, footprint_nogo
 from .settings import (COL_DRILL_CENTRE, COL_LABEL, COL_LEGEND, COL_MARK_RING, COL_MASK_OPEN,
-                       COL_OUTLINE, COL_PAD, COL_TRACE)
+                       COL_OUTLINE, COL_PAD, COL_TRACE, MAX_ENGRAVE_SPEED, MAX_SCORE_SPEED)
 from .svg_writer import SvgOp, write_svg
 
 # Suffixes (after '<board>_') of every file this export can write. The SVGs are named by the
@@ -51,13 +51,16 @@ SUFFIX_MARKS_DRILL = 'marks_drill.nc'
 SUFFIX_DRILL = 'drill.nc'
 SUFFIX_DRILL_DRL = 'drill.drl'
 SUFFIX_OUTLINE = 'outline.nc'
+# one-page-or-so PDF to keep beside the laser: colours, settings, mark positions, order of work
+SUFFIX_SHEET = 'laser_sheet.pdf'
 # SVG simplification tolerance (mm) for pad rings and trace lines: far below the laser spot,
 # but it cuts the vertex count of large boards (xTool Studio import time scales with it).
 SIMPLIFY_TOL = 0.002
 KNOWN_SUFFIXES = (SUFFIX_TOP_LASER, SUFFIX_BOTTOM_LASER, SUFFIX_TOP_LEGEND,
                   SUFFIX_BOTTOM_LEGEND, SUFFIX_JOB, SUFFIX_MARKS_DRILL, SUFFIX_DRILL,
                   SUFFIX_DRILL_DRL, SUFFIX_OUTLINE, SUFFIX_TOP_MASK, SUFFIX_BOTTOM_MASK,
-                  SUFFIX_TOP_PASTE, SUFFIX_BOTTOM_PASTE, SUFFIX_DRILL_CENTRES) + LEGACY_SUFFIXES
+                  SUFFIX_TOP_PASTE, SUFFIX_BOTTOM_PASTE, SUFFIX_DRILL_CENTRES,
+                  SUFFIX_SHEET) + LEGACY_SUFFIXES
 
 
 @dataclass
@@ -71,6 +74,7 @@ class BoardInput:
     bottom_mask: Any = None
     top_paste: Any = None                   # paste openings (F_Paste), solid geometry
     bottom_paste: Any = None
+    mark_nogo: Any = None                   # courtyard / fab outlines: no-go for marks
     outline: Any = None                     # Edge_Cuts follow geometry
     drills: List[Any] = field(default_factory=list)   # [(dia, [Mark, ...]), ...]
 
@@ -133,7 +137,7 @@ def job_files_for(board, double_sided, has_top_legend, has_bottom_legend, mask_l
     if has_drills:
         sfx.append(SUFFIX_DRILL_CENTRES)
     sfx += [SUFFIX_TOP_LASER, SUFFIX_JOB, SUFFIX_MARKS_DRILL, SUFFIX_DRILL,
-           SUFFIX_DRILL_DRL, SUFFIX_OUTLINE]
+           SUFFIX_DRILL_DRL, SUFFIX_OUTLINE, SUFFIX_SHEET]
     if double_sided:
         sfx.append(SUFFIX_BOTTOM_LASER)
     if has_top_legend:
@@ -313,6 +317,9 @@ def _notes(board, s, reg, version, top_frame, bottom_frame, double, stats, has_l
                2 * mark_size(s).outer),
            'Marks: %d (%s); the laser burns the hole and the keep-out, the ring stays copper'
            % (len(reg.marks), ', '.join(n for n, _m in reg.named()))]
+    sp = reg.min_spacing()
+    if sp is not None:
+        out.append('Smallest distance between marks: %.2f mm (marks %s and %s)' % sp)
     out += _marks_table(reg, top_frame, 'Top files')
     out.append('G-code and the Excellon copy (%s_%s) use mark-A coordinates: zero on mark A; '
                'the program pauses over every other mark to confirm rotation.'
@@ -345,7 +352,7 @@ def _notes(board, s, reg, version, top_frame, bottom_frame, double, stats, has_l
             '  %s  mark rings -> Engrave (fill): %s' % (COL_MARK_RING, engrave),
             '  %s  outline -> ignore (switch the layer off), unless you want a cut guide'
             % COL_OUTLINE,
-            '  %s  legend -> Engrave (legend files)' % COL_LEGEND,
+            '  %s  legend -> Print with the inkjet module (legend files)' % COL_LEGEND,
             '  %s  pad openings -> Engrave (fill) (mask removal files: burns the solder mask off '
             'the pads)' % COL_MASK_OPEN,
             '  %s  drill centre dots -> Engrave (fill) (drill centres file: %g mm dots, a guide '
@@ -377,8 +384,8 @@ def _notes(board, s, reg, version, top_frame, bottom_frame, double, stats, has_l
               if has_outline else
               'Outline - no outline layer was selected: the outline G-code was not generated and '
               'the SVGs have no outline layer; cut the board out by other means.',
-              '(Optional) Fresh coat, then legend SVG(s), aligned on the holes. Switch off the '
-              'mark and outline layers in Studio before burning.']
+              '(Optional) Legend - print the legend SVG(s) with the inkjet module, aligned on '
+              'the holes. Switch off the mark and outline layers in Studio first.']
     if any(n.endswith(SUFFIX_DRILL_CENTRES) for n in svg_names):
         steps.append('(Optional) Drill guides - before drilling, top side up, engrave %s_%s '
                      '(aligned on the marks): a small dot is burned through the coat / legend / '
@@ -435,7 +442,9 @@ def build_job(inp, s, reg, version):
                                 holes=drill_holes(inp.drills), pours=pours_by_side,
                                 require_inside=(getattr(s, 'mark_place', 'inside') != 'outside'
                                                 if has_outline_poly else None),
-                                gap=s.gap)
+                                gap=s.gap,
+                                nogo=footprint_nogo(inp.top_legend, inp.bottom_legend,
+                                                    getattr(inp, 'mark_nogo', None)))
     for sev, msg in list(s.validate()) + list(reg_problems):
         if sev == 'error':
             raise ValueError(msg)
@@ -535,4 +544,111 @@ def build_job(inp, s, reg, version):
         board, s, reg, version, top_frame, bottom_frame, double, stats,
         has_top_legend or has_bottom_legend, _nonempty(inp.outline), sorted(files),
         mask_files)
+    files['%s_%s' % (board, SUFFIX_SHEET)] = laser_sheet(
+        board, s, reg, version, top_frame, bottom_frame
+        if bottom_frame is not None else tuple(reg.mirror_geom(box(*top_frame)).bounds),
+        double, sorted(files), _nonempty(inp.outline))
     return JobResult(files, warnings, stats)
+
+
+def laser_sheet(board, s, reg, version, top_frame, bottom_frame, double, names, has_outline):
+    """The PDF sheet to keep beside the laser: colours and settings for xTool Studio, the
+    geometry settings, every mark position (top and mirrored bottom), the files and the
+    order of work. Returns bytes."""
+    from .pdf_sheet import Sheet
+    eng = '%g mm/s, %g %%' % (s.engrave_speed, s.engrave_power)
+    sco = '%g mm/s, %s %%' % (s.score_speed, _power(s.score_power_min, s.score_power_max))
+    has = lambda sfx: any(n.endswith(sfx) for n in names)       # noqa: E731
+    z = mark_size(s)
+    axis, val = reg.flip_axis()
+    doc = Sheet()
+    doc.heading('%s - xTool M2 laser sheet' % board, 18)
+    doc.para('%s  |  FlatCAM %s  |  %s  |  flip %s about %s = %s mm (board outline centre)'
+             % (datetime.date.today().isoformat(), version,
+                'double-sided' if double else 'single-sided (top)',
+                'left-right' if reg.direction == 'lr' else 'top-bottom', axis, _fmt(val)))
+    doc.para('Bottom files (B_*) are already mirrored: do not mirror them again in xTool '
+             'Studio. Switch off the mark and outline layers for the legend and mask passes.',
+             bold=True)
+
+    doc.heading('Colours in xTool Studio')
+    rows = [(('swatch', COL_TRACE, COL_TRACE), 'Trace isolation lines', 'Score (line)', sco,
+             'F_Cu / B_Cu laser'),
+            (('swatch', COL_PAD, COL_PAD), 'Pad clearance and bare areas (pour voids, pour '
+             'edge to outline)', 'Engrave (fill)', eng, 'F_Cu / B_Cu laser'),
+            (('swatch', COL_MARK_RING, COL_MARK_RING), 'Registration marks: centre and '
+             'keep-out', 'Engrave (fill)', eng, 'every SVG'),
+            (('swatch', COL_OUTLINE, COL_OUTLINE), 'Board outline', 'Ignore, or score as a '
+             'cut guide', 'off', 'every SVG'),
+            (('swatch', COL_LEGEND, COL_LEGEND), 'Legend (silkscreen)', 'Print (inkjet '
+             'module)', 'inkjet print', 'F/B_Silkscreen legend'),
+            (('swatch', COL_MASK_OPEN, COL_MASK_OPEN), 'Pad openings: burns solder mask off '
+             'the pads', 'Engrave (fill)', 'test on your mask', 'F/B Mask, F/B Paste mask '
+             'removal'),
+            (('swatch', COL_DRILL_CENTRE, COL_DRILL_CENTRE), 'Drill guide dot at each hole '
+             'centre', 'Engrave (fill)', eng, 'Drill_centres')]
+    doc.table(('Colour', 'What it is', 'Mode', 'Starting setting', 'Files'), rows,
+              (0.14, 0.29, 0.17, 0.19, 0.21))
+    doc.para('Limits of the M2 10 W module: score up to %g mm/s, engrave up to %g mm/s. '
+             'Minimum power: burn corner_test.svg (Export Test Patterns) at 40 / 50 / 60 %% and '
+             'use the lowest that clears the corners without browning.'
+             % (MAX_SCORE_SPEED, MAX_ENGRAVE_SPEED), size=8.5)
+
+    doc.heading('Isolation geometry (as exported)')
+    doc.table(('Setting', 'Value', 'Meaning'), [
+        ('Line width', '%g mm' % s.line_width, 'width of one laser line'),
+        ('Step', '%g mm' % s.step, 'spacing of the parallel lines'),
+        ('Isolation gap', '%g mm' % s.gap, 'copper clearance burned around traces and pads'),
+        ('Kerf offset', '%g mm' % s.kerf, 'extra distance of the score lines from the copper'),
+        ('Lines per trace edge', '%d' % s.n_trace_lines(), 'score lines on each side of a '
+         'trace')], (0.25, 0.18, 0.57))
+
+    doc.heading('Registration marks')
+    doc.para('Placement: %s.  Size: drill %g mm, copper ring %g mm (%g mm across), keep-out '
+             '%g mm (%g mm across in all).  G-code zero: mark A.'
+             % ({'outside': 'outside the board', 'inside': 'inside, automatic',
+                 'manual': 'inside, manual'}.get(getattr(s, 'mark_place', 'inside'), '?'),
+                z.drill, z.ring, z.drill + 2 * z.ring, z.keepout, 2 * z.outer))
+    sp = reg.min_spacing()
+    if sp is not None:
+        doc.para('Smallest distance between marks: %.2f mm (%s-%s).' % sp)
+    rows = []
+    for name, m in reg.named():
+        p = reg.mirror_point(m)
+        rows.append((name, '%s, %s' % (_fmt(m.x), _fmt(m.y)),
+                     '%s, %s' % (_fmt(m.x - top_frame[0]), _fmt(top_frame[3] - m.y)),
+                     '%s, %s' % (_fmt(p.x - bottom_frame[0]), _fmt(bottom_frame[3] - p.y)),
+                     '%s, %s' % (_fmt(m.x - reg.a.x), _fmt(m.y - reg.a.y))))
+    doc.table(('Mark', 'Board (mm)', 'Top SVG (mm from top-left)',
+               'Bottom SVG (mirrored)', 'G-code (from A)'), rows,
+              (0.1, 0.22, 0.24, 0.24, 0.2), size=8.5)
+
+    doc.heading('Order of work')
+    steps = ['Paint the copper, burn %s_%s (top).' % (board, SUFFIX_TOP_LASER),
+             'CNC, top up: zero on mark A, run %s_%s; confirm at every mark; it drills the '
+             'mark holes only.' % (board, SUFFIX_MARKS_DRILL)]
+    if double:
+        steps += ['Turn the board over %s; line the laser up on the drilled holes.'
+                  % ('left-right (like a book page)' if reg.direction == 'lr'
+                     else 'top-bottom'),
+                  'Check every mark sits on its hole, then burn %s_%s (mirrored).'
+                  % (board, SUFFIX_BOTTOM_LASER)]
+    steps += ['Etch.',
+              'CNC, top up: zero on mark A, confirm the marks, run %s_%s.' % (board, SUFFIX_DRILL),
+              ('Cut out: laser outline or CNC %s_%s.' % (board, SUFFIX_OUTLINE)) if has_outline
+              else 'Cut out by other means (no outline layer).']
+    if has(SUFFIX_TOP_MASK) or has(SUFFIX_TOP_PASTE) or has(SUFFIX_BOTTOM_MASK):
+        steps.append('Solder mask (optional): apply and cure, then burn the mask removal '
+                     'SVG(s) aligned on the holes.')
+    if has(SUFFIX_TOP_LEGEND) or has(SUFFIX_BOTTOM_LEGEND):
+        steps.append('Legend: print the silkscreen SVG(s) with the inkjet module, aligned on '
+                     'the holes (bottom file already mirrored).')
+    for i, t in enumerate(steps, 1):
+        doc.para('%d.  %s' % (i, t))
+
+    doc.heading('Files in this folder')
+    doc.table(('File', 'KiCad layer', 'Mirrored'), [
+        (n, SVG_LAYERS.get(n[len(board) + 1:], ('-', False))[0],
+         'yes' if SVG_LAYERS.get(n[len(board) + 1:], ('-', False))[1] else 'no')
+        for n in names if n.endswith('.svg')], (0.55, 0.3, 0.15), size=8.5)
+    return doc.to_bytes()

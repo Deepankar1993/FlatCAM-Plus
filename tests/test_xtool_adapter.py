@@ -78,13 +78,32 @@ def test_tools_to_mm():
     assert tools_to_mm(tools, 1.0) is tools
 
 
+def test_mark_label_shapes_beside_the_mark():
+    from xtool_core.adapter import mark_label_shapes
+    for name in 'ABCD':
+        right = mark_label_shapes(name, Mark(60, 10), 1.2, (35, 25), 1.0)   # right half
+        left = mark_label_shapes(name, Mark(10, 10), 1.2, (35, 25), 1.0)    # left half
+        assert right and all(p.geom_type == 'Polygon' for p in right), name
+        assert min(p.bounds[0] for p in right) > 60 + 1.2                    # outside the mark
+        assert max(p.bounds[2] for p in left) < 10 - 1.2
+        assert all(Point(60, 10).buffer(1.2).disjoint(p) for p in right)
+    inch = mark_label_shapes('A', Mark(25.4, 25.4), 1.2, (0, 0), 25.4)    # app units = inch
+    assert all(p.bounds[0] > 1.0 for p in inch)
+
+
 def test_mark_draw_shapes_units():
     # (drill, ring, keep-out) = (0.8, 0.3, 0.5): the burn spans 2.4 mm, the cross 2 mm more each way
-    ring, segs = mark_draw_shapes(Mark(10.0, 20.0), (0.8, 0.3, 0.5), 1.0)
-    assert abs(ring.bounds[2] - ring.bounds[0] - 2.4) < 1e-2
+    burn, segs = mark_draw_shapes(Mark(10.0, 20.0), (0.8, 0.3, 0.5), 1.0)
+    # separate Polygons (the canvas skips multi-geometries): the 0.8 mm hole disc and the
+    # 1.4 .. 2.4 mm keep-out annulus
+    assert [p.geom_type for p in burn] == ['Polygon', 'Polygon']
+    spans = sorted(p.bounds[2] - p.bounds[0] for p in burn)
+    assert abs(spans[0] - 0.8) < 1e-2 and abs(spans[1] - 2.4) < 1e-2
+    assert any(p.contains(Point(10.0, 20.0)) for p in burn)            # the hole is drawn
     assert all(s.geom_type == 'LineString' for s in segs) and len(segs) >= 2
     # inch project: app units are inches, so sizes shrink by 25.4 and the centre is untouched
-    ring_i, segs_i = mark_draw_shapes(Mark(25.4, 50.8), (0.8, 0.3, 0.5), 25.4)
+    burn_i, segs_i = mark_draw_shapes(Mark(25.4, 50.8), (0.8, 0.3, 0.5), 25.4)
+    ring_i = max(burn_i, key=lambda p: p.area)
     assert abs((ring_i.bounds[2] - ring_i.bounds[0]) - 2.4 / 25.4) < 1e-3
     cx = (ring_i.bounds[0] + ring_i.bounds[2]) / 2
     assert abs(cx - 1.0) < 1e-3     # (25.4 mm / 25.4) -- scaled about origin => mark x in inches

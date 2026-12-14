@@ -8,6 +8,25 @@ CHANGELOG for FlatCAM Evo beta
 
 =================================================
 
+03.12.2026  (splash screen)
+
+- Splash screen (light and dark) version line updated to "v8.998.14 ~ December 2026"; release date in the About box 2026/12/03.
+
+01.12.2026  (xTool Job - laser sheet PDF, M2 speed limits, inkjet legend, mark placement by quarters)
+
+- Every export writes `<board>_laser_sheet.pdf` (A4, made with a small built-in PDF writer, `xtool_core/pdf_sheet.py`): the colour table for xTool Studio (colour swatch, what it is, mode, starting setting, files), the isolation settings used, the registration marks (placement, size, smallest spacing, and every mark's board, top SVG, mirrored bottom SVG and G-code position), the order of work and the SVG files with their KiCad layer and mirror state. It is removed as stale with the other files on re-export.
+- xTool M2 10 W speed limits: score at most 300 mm/s (new default, was 590), engrave at most 600 mm/s. The Preferences fields stop there, a saved higher value is capped when exporting, and a higher value in the settings gives a warning.
+- The silkscreen is printed with the M2 inkjet module: job.txt, the laser sheet and the guide now say "Print (inkjet module)" for the legend files instead of Engrave.
+- Inside (auto) mark placement: the silkscreen layers and any loaded courtyard / fab Gerbers are no-go areas, each shape filled so a footprint outline blocks the whole footprint (marks no longer land inside U1 or a connector footprint). The marks go one per quarter of the board, as close to its corner as clearance allows (A lower-left, B upper-right, C upper-left, D lower-right; pin jig: A and B on the flip line, C and D in opposite quarters), the last one moved along its quarter until the pattern is lopsided; a quarter with no room falls back to the spot farthest from the others. The smallest distance between any two marks is shown in the status line, the status bar, job.txt and the laser sheet, with a warning when it is under half the board's shorter side. A manual mark on a footprint or silkscreen gets a warning.
+- Inside (auto) placement is spacing-first: A and B are the two free spots farthest apart; C and D each go to a spot about as far from the other marks as the best one (within 15 %), preferring an unused quarter's corner, so a crowded board no longer gets two marks side by side (M2-Tests v3: smallest spacing 2.5 mm -> 13.9 mm).
+- Smallest-spacing warning relaxed for small boards: below half the board's shorter side on a board 60 mm or more across, a quarter of it at 30 mm and below, scaling in between (a 36.5 mm board warns under about 11 mm instead of 18 mm). The message gives the fraction and the board size it used.
+- The marks are labelled A, B, C, D on the canvas (yellow letters beside each mark, on the side away from the board centre; canvas only, never burned). The stroke font has A, B and C now.
+- Tests: laser sheet PDF structure and content, speed limit warning, footprint no-go fill, one-mark-per-quarter placement, smallest-spacing warning, mark labels.
+
+01.12.2026  (Quick Plugins bar)
+
+- New Quick Plugins toolbar, docked on the right by default (drag it to any edge or float it; its place is saved with the other toolbars): one button per chosen plugin. Default set: xTool Job, Job Automation, Isolation, Drilling, Milling, Cutout, 2-Sided. Right click a button to remove it or move it up/down, right click the bar to add any plugin, or use Customize... (tick plugins, drag to reorder, Defaults / Clear). The choice is saved in the new option `global_quick_plugins` (plugin names in order). Buttons look their plugin up in the Plugins menu when clicked, so they keep working after a layout change. New `appGUI/QuickPluginsBar.py`; headless test `tests/test_quick_plugins.py`.
+
 01.12.2026  (xTool Job - four registration marks, mark size settings, teardrops)
 
 - Four registration marks, A, B, C and D (C and D optional; fewer than 3 is a warning, fewer than 2 an error). The pattern should be lopsided: a pattern that is mirror symmetric about the flip line or symmetric under a 180 degree turn (within the mark size, at least 1 mm) gets a warning, so a wrong flip or a turned board shows up as marks that do not line up.

@@ -183,7 +183,7 @@ class App(QtCore.QObject):
     # full dotted version, kept in lockstep with the git tag / installer MyAppVersion;
     # used by Help -> Check for Updates to compare against the newest GitHub release tag
     version_str = "8.998.14"
-    version_date = "2026/11/26"
+    version_date = "2026/12/03"
     beta = True
     engine = '3D'
 
@@ -1874,6 +1874,12 @@ class App(QtCore.QObject):
 
         self.log.debug("Tools are installed.")
 
+        # the Quick Plugins bar points at the plugin actions just (re)created
+        try:
+            self.ui.quick_plugins_bar.rebuild()
+        except Exception as err:
+            self.log.debug("App.install_tools() Quick Plugins bar --> %s" % str(err))
+
     def remove_tools(self):
         """
         Will remove all the actions in the Tool menu.
@@ -2352,6 +2358,10 @@ class App(QtCore.QObject):
 
         # add all the actions to the toolbars
         self.ui.populate_toolbars()
+        try:
+            self.ui.quick_plugins_bar.rebuild()       # takes its icons from the new toolbars
+        except Exception as err:
+            self.log.debug("App Quick Plugins bar rebuild --> %s" % str(err))
 
         try:
             # reconnect all the signals to the toolbar actions
