@@ -238,7 +238,8 @@ class Registration:
             if inside:
                 if not board_poly.intersects(centre):
                     problems.append(('error', 'Mark %s is outside the board; this placement '
-                                     'needs the marks inside the board outline.' % name))
+                                     'needs the marks inside the board outline (if the board '
+                                     'was moved, click Suggest marks).' % name))
                 elif not inner.contains(disc):
                     problems.append(('error', 'Mark %s is too close to the board edge: keep '
                                      'the mark and its keep-out at least %g mm inside the board.'

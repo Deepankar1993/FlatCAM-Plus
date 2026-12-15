@@ -526,6 +526,7 @@ class ToolXTool(AppTool):
             self.update_export_enabled()
             return
         self._write_marks(reg)
+        self._marks_bounds = tuple(bounds)
         sp = reg.min_spacing()
         if sp is not None:
             self.app.inform.emit('%s: %.1f mm (%s-%s)' % (
@@ -1003,6 +1004,17 @@ class ToolXTool(AppTool):
     def collect_export_job(self):
         """Read everything the export needs from the UI into plain data (GUI thread only).
         Raises ValueError with a user message on blocking problems."""
+        # the caches are keyed by layer name, so a moved board would still read its old place
+        self._board_cache.clear()
+        self._keepout_cache.clear()
+        # automatic placement follows the board when it moved (Move to Origin, offset)
+        # since the marks were placed
+        if self.ui.mark_place_radio.get_value() != 'manual':
+            info = self._board_info()
+            placed_on = getattr(self, '_marks_bounds', None)
+            if info is not None and placed_on is not None and \
+                    any(abs(a - b) > 1e-6 for a, b in zip(info[0], placed_on)):
+                self.on_suggest_marks()
         problems, reg = self.collect_problems()
         errors = [m for sev, m in problems if sev == 'error']
         if errors:

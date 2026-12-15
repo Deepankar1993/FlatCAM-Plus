@@ -8,6 +8,11 @@ CHANGELOG for FlatCAM Evo beta
 
 =================================================
 
+15.12.2026  (xTool: marks follow a moved board)
+
+- xTool Job: with Outside / Inside (auto) placement the registration marks are placed again at export when the board was moved after they were placed (e.g. Move to Origin); before, the export failed with "Mark A is outside the board". The board shape is no longer read from a stale cache after a move. Manual placement keeps its marks; its error now says to click Suggest marks.
+- xtool_smoke: pins the mark size so it no longer depends on saved preferences; new check marks_follow_moved_board.
+
 03.12.2026  (splash screen)
 
 - Splash screen (light and dark) version line updated to "v8.998.14 ~ December 2026"; release date in the About box 2026/12/03.
