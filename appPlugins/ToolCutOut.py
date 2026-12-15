@@ -25,7 +25,7 @@ from shapely import Polygon, MultiPolygon, box, Point, LineString, MultiLineStri
 from shapely.ops import unary_union, linemerge
 from shapely.affinity import rotate
 
-from matplotlib.backend_bases import KeyEvent as mpl_key_event
+from appCommon.mpl_lazy import mpl_key_event
 
 import gettext
 import appTranslation as fcTranslate
@@ -54,6 +54,7 @@ class CutOut(AppTool):
         self.ui = CutoutUI(layout=self.layout, app=self.app)
         self.pluginName = self.ui.pluginName
         self.connect_signals_at_init()
+        self.mark_ui_built()
 
         self.cutting_gapsize = 0.0
         self.cutting_dia = 0.0
@@ -221,10 +222,12 @@ class CutOut(AppTool):
 
     def set_tool_ui(self):
 
-        self.clear_ui(self.layout)
-        self.ui = CutoutUI(layout=self.layout, app=self.app)
-        self.pluginName = self.ui.pluginName
-        self.connect_signals_at_init()
+        rebuilt = self.needs_ui_rebuild()
+        if rebuilt:
+            self.clear_ui(self.layout)
+            self.ui = CutoutUI(layout=self.layout, app=self.app)
+            self.pluginName = self.ui.pluginName
+            self.connect_signals_at_init()
 
         self.reset_fields()
 

@@ -68,6 +68,8 @@ class ToolXTool(AppTool):
     cnc_phase_sig = QtCore.pyqtSignal(object, object, object)
     # the worker failed before the CNC phase: re-enable the export buttons on the GUI thread
     export_failed_sig = QtCore.pyqtSignal()
+    # background mark placement finished: result dict back to the GUI thread
+    marks_ready_sig = QtCore.pyqtSignal(object)
 
     plugin_tooltip = _("Exports a double-sided PCB job for the xTool laser: isolation, legend and test-pattern SVGs "
                        "plus drill/outline G-Code, all sharing two registration marks.")
@@ -102,6 +104,14 @@ class ToolXTool(AppTool):
         # True from the moment an export starts until its CNC phase (or failure) is finished:
         # keeps both export buttons disabled whatever the user edits meanwhile
         self._busy = False
+        # newest background placement; older results that arrive late are dropped
+        self._suggest_token = 0
+        # bumped whenever the caches are cleared: a worker result for older geometry is not cached
+        self._geo_gen = 0
+        self._geo_pending = False
+        self._place_pending = None      # the ``force`` of a mark placement still on a worker
+        self._export_after_marks = False
+        self._export_ready = False
 
         self.connect_signals_at_init()
 
@@ -165,7 +175,7 @@ class ToolXTool(AppTool):
         ui.flip_dir_radio.activated_custom.connect(self.on_registration_mode_changed)
         ui.margin_entry.valueChanged.connect(self.on_registration_mode_changed)
         ui.mark_place_radio.activated_custom.connect(self.on_registration_mode_changed)
-        ui.suggest_button.clicked.connect(lambda: self.on_suggest_marks(force=True))
+        ui.suggest_button.clicked.connect(lambda: self.on_suggest_marks_async(force=True))
 
         for key, (xe, ye, btn) in ui.mark_rows.items():
             xe.editingFinished.connect(lambda k=key: self.on_mark_edited(k))
@@ -191,6 +201,7 @@ class ToolXTool(AppTool):
         ui.export_tests_button.clicked.connect(self.on_export_tests)
         self.cnc_phase_sig.connect(self._on_cnc_phase)
         self.export_failed_sig.connect(lambda: self._set_busy(False))
+        self.marks_ready_sig.connect(self._on_marks_ready)
 
     # ------------------------------------------------------------- UI loading
     def set_tool_ui(self):
@@ -233,7 +244,13 @@ class ToolXTool(AppTool):
         finally:
             self._loading = False
 
-        self.on_suggest_marks()
+        # opening places no marks on the GUI thread: marks already in the fields are kept, and
+        # only empty fields get an automatic placement, computed on a worker thread
+        if self.registration_from_ui() is None and self.ui.mark_place_radio.get_value() != 'manual':
+            self.on_suggest_marks_async()
+        else:
+            self.draw_marks()
+            self.update_export_enabled()
 
     def _set_mark_dia(self, val):
         text = ('%.4f' % val).rstrip('0').rstrip('.')
@@ -303,10 +320,9 @@ class ToolXTool(AppTool):
                 ui.name_entry.setText(self._auto_name)
         finally:
             self._loading = was_loading
-        self._board_cache.clear()
-        self._keepout_cache.clear()
+        self._clear_geometry_caches()
         if suggest and not was_loading:
-            self.on_suggest_marks()
+            self.on_suggest_marks_async()
 
     def _has_geometry(self, name):
         obj = self._obj_by_name(name, 'gerber')
@@ -385,7 +401,7 @@ class ToolXTool(AppTool):
         if not self.ui.name_entry.text().strip() or self.ui.name_entry.text() == self._auto_name:
             self._auto_name = self._derive_board_name(self.ui.top_copper_combo.currentText())
             self.ui.name_entry.setText(self._auto_name)
-        self.on_suggest_marks()
+        self.on_suggest_marks_async()
 
     # ---------------------------------------------------------- settings / marks
     def settings_from_ui(self):
@@ -471,7 +487,7 @@ class ToolXTool(AppTool):
     def on_registration_mode_changed(self, *args):
         if self._loading:
             return
-        self.on_suggest_marks()
+        self.on_suggest_marks_async()
 
     def on_mark_dia_changed(self, *args):
         if self._loading:
@@ -485,14 +501,14 @@ class ToolXTool(AppTool):
         info = self._board_info()
         if info is None:
             self.draw_marks()
-            self.update_export_enabled()
+            self.update_export_enabled(sync=True)
             return
         bounds, poly = info
         place = self.ui.mark_place_radio.get_value()
         if place == 'manual' and not force:
             # manual: the marks are the user's; only a Suggest click seeds them
             self.draw_marks()
-            self.update_export_enabled()
+            self.update_export_enabled(sync=True)
             return
         self._suggest_error = None
         try:
@@ -518,12 +534,12 @@ class ToolXTool(AppTool):
             self._suggest_error = str(err)
             self.app.inform.emit('[ERROR_NOTCL] %s' % str(err))
             self.draw_marks()
-            self.update_export_enabled()
+            self.update_export_enabled(sync=True)
             return
         except Exception as err:
             log.debug("ToolXTool.on_suggest_marks() --> %s" % str(err))
             self.draw_marks()
-            self.update_export_enabled()
+            self.update_export_enabled(sync=True)
             return
         self._write_marks(reg)
         self._marks_bounds = tuple(bounds)
@@ -532,29 +548,34 @@ class ToolXTool(AppTool):
             self.app.inform.emit('%s: %.1f mm (%s-%s)' % (
                 _("Marks placed - smallest distance between marks"), sp[0], sp[1], sp[2]))
         self.draw_marks()
-        self.update_export_enabled()
+        self.update_export_enabled(sync=True)
 
     def on_keepout_layers_changed(self, *args):
         """Bottom copper / drills changed: inside marks depend on them, so re-suggest those."""
         if self._loading:
             return
         if self.ui.mark_place_radio.get_value() == 'inside':
-            self.on_suggest_marks()
+            self.on_suggest_marks_async()
         else:
             self.draw_marks()
             self.update_export_enabled()
 
-    def _keepout(self):
+    def _keepout_names(self):
+        ui = self.ui
+        return (ui.top_copper_combo.currentText(), ui.bottom_copper_combo.currentText(),
+                ui.drills_combo.currentText())
+
+    def _keepout(self, names=None, cache=None):
         """(copper [(side, geometry_mm)] without pours, drill holes geometry_mm or None,
         pours [(side, geometry_mm)]) for the registration marks. The bottom copper is not
-        mirrored: the mark hole goes straight through the board."""
-        ui = self.ui
-        names = (ui.top_copper_combo.currentText(), ui.bottom_copper_combo.currentText(),
-                 ui.drills_combo.currentText())
+        mirrored: the mark hole goes straight through the board.
+        ``names`` / ``cache``: a snapshot taken on the GUI thread, for a worker thread."""
+        names = names or self._keepout_names()
+        cache = self._keepout_cache if cache is None else cache
         f = self.unit_factor
         key = names + (f,)          # units change the millimetre geometry
-        if key in self._keepout_cache:
-            return self._keepout_cache[key]
+        if key in cache:
+            return cache[key]
         result = ([], None, [])
         try:
             top = self._obj_by_name(names[0], 'gerber')
@@ -571,23 +592,28 @@ class ToolXTool(AppTool):
             result = (copper, drill_holes(drills), pours)
         except Exception as err:
             log.debug("ToolXTool._keepout() --> %s" % str(err))
-        self._keepout_cache[key] = result
+        cache[key] = result
         return result
 
-    def _nogo(self, legends=True):
-        """No-go area for marks (mm): the selected silkscreen layers (with ``legends``) plus
-        every loaded courtyard / fab Gerber, each shape filled so a footprint outline blocks
-        the whole footprint. None when there is none."""
+    def _nogo_names(self, legends=True):
         ui = self.ui
         names = []
         if legends:
             names += [ui.top_legend_combo.currentText(), ui.bottom_legend_combo.currentText()]
         names += [o.obj_options['name'] for o in self._objects('gerber')
                   if _NOGO_LAYER.search(o.obj_options['name'])]
+        return tuple(names)
+
+    def _nogo(self, legends=True, names=None, cache=None):
+        """No-go area for marks (mm): the selected silkscreen layers (with ``legends``) plus
+        every loaded courtyard / fab Gerber, each shape filled so a footprint outline blocks
+        the whole footprint. None when there is none."""
+        names = self._nogo_names(legends) if names is None else names
+        cache = self._keepout_cache if cache is None else cache
         f = self.unit_factor
         key = ('nogo',) + tuple(names) + (f,)
-        if key in self._keepout_cache:
-            return self._keepout_cache[key]
+        if key in cache:
+            return cache[key]
         geoms = []
         for n in names:
             obj = self._obj_by_name(n, 'gerber')
@@ -603,8 +629,111 @@ class ToolXTool(AppTool):
         except Exception as err:
             log.debug("ToolXTool._nogo() --> %s" % str(err))
             result = None
-        self._keepout_cache[key] = result
+        cache[key] = result
         return result
+
+    # --------------------------------------------- background geometry / placement
+    # The keep-out and no-go areas take seconds on a real board (hundreds of buffers), so the
+    # UI never computes them: a worker fills a copy of the cache (and places the marks when
+    # asked) and hands it back through marks_ready_sig.
+    def _geometry_warm(self):
+        f = self.unit_factor
+        return (self._keepout_names() + (f,) in self._keepout_cache and
+                ('nogo',) + self._nogo_names(True) + (f,) in self._keepout_cache)
+
+    def _start_geometry_job(self, info=None, place=None):
+        """Compute keep-out / no-go (and the marks, with ``place``) off the GUI thread."""
+        self._suggest_token += 1
+        job = {'token': self._suggest_token, 'gen': self._geo_gen, 'info': info, 'place': place,
+               'keep': self._keepout_names(), 'nogo': self._nogo_names(True),
+               'nogo_nl': self._nogo_names(False), 'cache': dict(self._keepout_cache)}
+        self._geo_pending = True
+        self.app.worker_task.emit({'fcn': self._geometry_worker, 'params': [job]})
+
+    def _geometry_worker(self, job):
+        res = {'job': job}
+        try:
+            cache = job['cache']
+            copper, holes, pours = self._keepout(job['keep'], cache)
+            nogo = self._nogo(names=job['nogo'], cache=cache)
+            self._nogo(names=job['nogo_nl'], cache=cache)
+            p, info = job['place'], job['info']
+            if p is not None and info is not None:
+                bounds, poly = info
+                b = poly.bounds
+                centre = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)
+                try:
+                    if p['size'] is None:
+                        raise ValueError(_("Mark drill must be a number greater than zero."))
+                    if p['place'] == 'outside':
+                        reg, warnings = Registration.suggest(
+                            bounds, p['margin'], p['method'], p['direction'], p['size'], centre), []
+                    else:
+                        reg, warnings = Registration.suggest_inside(
+                            poly, p['method'], p['direction'], p['size'], copper=copper, holes=holes,
+                            pours=pours, gap=p['gap'], centre=centre, nogo=nogo)
+                    res.update(reg=reg, warnings=warnings, bounds=tuple(bounds))
+                except ValueError as err:
+                    res['error'] = str(err)
+        except Exception as err:
+            log.debug("ToolXTool._geometry_worker() --> %s" % str(err))
+        self.marks_ready_sig.emit(res)
+
+    def _on_marks_ready(self, res):
+        job = res['job']
+        if job['gen'] == self._geo_gen:        # not computed for a board that moved since
+            self._keepout_cache.update(job['cache'])
+        if job['token'] != self._suggest_token:
+            return                              # a newer job is on its way
+        self._geo_pending = False
+        self._place_pending = None
+        if 'error' in res:
+            self._suggest_error = res['error']
+            self.app.inform.emit('[ERROR_NOTCL] %s' % res['error'])
+        elif 'reg' in res:
+            self._suggest_error = None
+            for w in res['warnings']:
+                self.app.inform.emit('[WARNING_NOTCL] %s' % w)
+            self._write_marks(res['reg'])
+            self._marks_bounds = res['bounds']
+            sp = res['reg'].min_spacing()
+            if sp is not None:
+                self.app.inform.emit('%s: %.1f mm (%s-%s)' % (
+                    _("Marks placed - smallest distance between marks"), sp[0], sp[1], sp[2]))
+        self.draw_marks()
+        self.update_export_enabled()
+        if self._export_after_marks:
+            self._export_after_marks = False
+            if 'error' not in res:
+                self._export_ready = True
+                self.on_export()
+
+    def on_suggest_marks_async(self, *args, force=False):
+        """on_suggest_marks for UI events: the placement runs on a worker thread."""
+        if self._loading:
+            return
+        place = self.ui.mark_place_radio.get_value()
+        info = self._board_info()
+        if info is None or (place == 'manual' and not force):
+            self.draw_marks()
+            self.update_export_enabled()
+            return
+        self._start_geometry_job(info, {
+            'place': place, 'margin': self.ui.margin_entry.get_value(),
+            'method': self.ui.flip_method_radio.get_value(), 'direction': self.ui.flip_dir_radio.get_value(),
+            'size': self.mark_size_from_ui(), 'gap': self.ui.gap_entry.get_value()})
+        self._place_pending = bool(force)
+        self.ui.status_label.setText(_("Placing the registration marks ..."))
+
+    def _placement_outstanding(self):
+        """The marks must be placed again before an export: the board moved since they were
+        placed, or a placement asked for by a UI change has not come back yet."""
+        return self._marks_stale() or self._place_pending is not None
+
+    def _clear_geometry_caches(self):
+        self._board_cache.clear()
+        self._keepout_cache.clear()
+        self._geo_gen += 1
 
     def _mark_dia_or_none(self):
         try:
@@ -741,8 +870,9 @@ class ToolXTool(AppTool):
             return _("Preprocessor '%s' has no M0: the alignment stops are long dwells.") % pp
         return None
 
-    def collect_problems(self):
-        """All (severity, message) problems plus the Registration (None if marks incomplete)."""
+    def collect_problems(self, sync=True):
+        """All (severity, message) problems plus the Registration (None if marks incomplete).
+        With ``sync`` False the keep-out check waits for the worker instead of computing here."""
         problems, settings = self.settings_problems()
 
         if self._obj_by_name(self.ui.top_copper_combo.currentText(), 'gerber') is None:
@@ -757,7 +887,11 @@ class ToolXTool(AppTool):
         else:
             info = self._board_info()
             size = self.mark_size_from_ui()
-            if info is not None and size is not None:
+            if info is not None and size is not None and not sync and not self._geometry_warm():
+                problems.append(('error', _("Checking the marks against the board ...")))
+                if not self._geo_pending:
+                    self._start_geometry_job()
+            elif info is not None and size is not None:
                 copper, holes, pours = self._keepout()
                 has_outline = self._obj_by_name(self.ui.outline_combo.currentText(), 'gerber') is not None
                 place = self.ui.mark_place_radio.get_value()
@@ -776,10 +910,10 @@ class ToolXTool(AppTool):
             problems.append(('warning', pp_warn))
         return problems, reg
 
-    def update_export_enabled(self, *args):
+    def update_export_enabled(self, *args, sync=False):
         if self._loading:
             return
-        problems, reg = self.collect_problems()
+        problems, reg = self.collect_problems(sync=sync)
         errors = [m for s, m in problems if s == 'error']
         warnings = [m for s, m in problems if s != 'error']
 
@@ -1001,20 +1135,31 @@ class ToolXTool(AppTool):
             tip += '\n%s' % str(err)
         self.ui.out_dir_entry.setToolTip(tip)
 
-    def collect_export_job(self):
+    def _marks_stale(self):
+        """Automatic marks placed for a board that has moved since."""
+        if self.ui.mark_place_radio.get_value() == 'manual':
+            return False
+        info = self._board_info()
+        placed_on = getattr(self, '_marks_bounds', None)
+        return info is not None and placed_on is not None and \
+            any(abs(a - b) > 1e-6 for a, b in zip(info[0], placed_on))
+
+    def collect_export_job(self, fresh=False):
         """Read everything the export needs from the UI into plain data (GUI thread only).
-        Raises ValueError with a user message on blocking problems."""
+        Raises ValueError with a user message on blocking problems. ``fresh``: the caches were
+        just rebuilt for this export."""
         # the caches are keyed by layer name, so a moved board would still read its old place
-        self._board_cache.clear()
-        self._keepout_cache.clear()
+        if not fresh:
+            self._clear_geometry_caches()
         # automatic placement follows the board when it moved (Move to Origin, offset)
         # since the marks were placed
-        if self.ui.mark_place_radio.get_value() != 'manual':
-            info = self._board_info()
-            placed_on = getattr(self, '_marks_bounds', None)
-            if info is not None and placed_on is not None and \
-                    any(abs(a - b) > 1e-6 for a, b in zip(info[0], placed_on)):
-                self.on_suggest_marks()
+        if self._placement_outstanding():
+            # synchronous export: place now; a placement still on a worker is dropped
+            force = bool(self._place_pending)
+            self._suggest_token += 1
+            self._geo_pending = False
+            self._place_pending = None
+            self.on_suggest_marks(force=force)
         problems, reg = self.collect_problems()
         errors = [m for sev, m in problems if sev == 'error']
         if errors:
@@ -1049,8 +1194,21 @@ class ToolXTool(AppTool):
         if self._busy:
             self.app.inform.emit('[WARNING_NOTCL] %s' % _("An xTool export is already running."))
             return
+        if not self._export_ready:
+            # fresh keep-out (and marks, when the board moved) are computed on a worker first;
+            # the export continues from _on_marks_ready
+            self._clear_geometry_caches()
+            self._export_after_marks = True
+            self.app.inform.emit(_("Preparing the xTool job ..."))
+            if self._placement_outstanding():
+                # a new job supersedes any placement still running, so it places again
+                self.on_suggest_marks_async(force=bool(self._place_pending))
+            else:
+                self._start_geometry_job()
+            return
+        self._export_ready = False
         try:
-            job = self.collect_export_job()
+            job = self.collect_export_job(fresh=True)
         except ValueError as err:
             self.app.inform.emit('[ERROR_NOTCL] %s' % str(err))
             return

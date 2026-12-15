@@ -109,9 +109,11 @@ class ToolJobAutomation(AppTool):
         AppTool.install(self, icon, separator, shortcut='Ctrl+Alt+J', **kwargs)
 
     def set_tool_ui(self):
-        self.clear_ui(self.layout)
-        self.ui = JobAutomationUI(layout=self.layout, app=self.app)
-        self.pluginName = self.ui.pluginName
+        rebuilt = self.needs_ui_rebuild()
+        if rebuilt:
+            self.clear_ui(self.layout)
+            self.ui = JobAutomationUI(layout=self.layout, app=self.app)
+            self.pluginName = self.ui.pluginName
 
         try:
             self.ui.outdir_entry.set_value(self.app.options.get("tools_job_auto_output_dir", ""))
@@ -131,7 +133,8 @@ class ToolJobAutomation(AppTool):
             pass
         self._auto_pick_drills()
 
-        self.connect_signals_at_init()
+        if rebuilt:
+            self.connect_signals_at_init()
         self._on_preset_changed(self.ui.preset_combo.currentIndex())
         self.build_table()
         self._clear_step_form()

@@ -28,7 +28,7 @@ import builtins
 
 from appParsers.ParseGerber import Gerber
 from camlib import grace, flatten_shapely_geometry
-from matplotlib.backend_bases import KeyEvent as mpl_key_event
+from appCommon.mpl_lazy import mpl_key_event
 
 fcTranslate.apply_language('strings')
 if '_' not in builtins.__dict__:
@@ -55,6 +55,7 @@ class NonCopperClear(AppTool, Gerber):
         self.ui = NccUI(layout=self.layout, app=self.app)
         self.pluginName = self.ui.pluginName
         self.connect_signals_at_init()
+        self.mark_ui_built()
 
         self.init_context_menu()
 
@@ -275,10 +276,12 @@ class NonCopperClear(AppTool, Gerber):
         self.units = self.app.app_units.upper()
         self.old_tool_dia = self.app.options["tools_ncc_newdia"]
 
-        self.clear_ui(self.layout)
-        self.ui = NccUI(layout=self.layout, app=self.app)
-        self.pluginName = self.ui.pluginName
-        self.connect_signals_at_init()
+        rebuilt = self.needs_ui_rebuild()
+        if rebuilt:
+            self.clear_ui(self.layout)
+            self.ui = NccUI(layout=self.layout, app=self.app)
+            self.pluginName = self.ui.pluginName
+            self.connect_signals_at_init()
 
         self.clear_context_menu()
         self.init_context_menu()
@@ -402,7 +405,7 @@ class NonCopperClear(AppTool, Gerber):
 
         self.sel_rect = []
 
-        self.ui.tools_table.drag_drop_sig.connect(self.rebuild_ui)
+        self.connect_once(self.ui.tools_table.drag_drop_sig, self.rebuild_ui)
 
     def change_level(self, level):
         """

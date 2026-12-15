@@ -12,7 +12,7 @@ from appGUI.GUIElements import VerticalScrollArea, FCLabel, FCButton, FCFrame, G
     OptionalInputSection, OptionalHideInputSection
 from appParsers.ParseExcellon import Excellon
 
-from matplotlib.backend_bases import KeyEvent as mpl_key_event
+from appCommon.mpl_lazy import mpl_key_event
 
 import logging
 from copy import deepcopy
@@ -320,8 +320,10 @@ class ToolDrilling(AppTool, Excellon):
     def set_tool_ui(self):
         self.units = self.app.app_units.upper()
 
-        self.clear_ui(self.layout)
-        self.init_ui()
+        rebuilt = self.needs_ui_rebuild()
+        if rebuilt:
+            self.clear_ui(self.layout)
+            self.init_ui()
 
         self.disconnect_main_signals()
         self.connect_main_signals()
@@ -532,7 +534,7 @@ class ToolDrilling(AppTool, Excellon):
             self.ui.object_combo.currentTextChanged.disconnect()
         except (AttributeError, TypeError):
             pass
-        self.ui.object_combo.currentTextChanged.connect(self.on_object_changed)
+        self.connect_once(self.ui.object_combo.currentTextChanged, self.on_object_changed)
 
     def change_level(self, level):
         """

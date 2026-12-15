@@ -22,7 +22,6 @@ from shapely.ops import unary_union
 from camlib import Geometry, flatten_shapely_geometry
 
 import re
-import ezdxf
 import numpy as np
 import traceback
 from copy import deepcopy
@@ -580,6 +579,7 @@ class GeometryObject(FlatCAMObj, Geometry):
             self.ui.geo_tools_table.setCurrentItem(self.ui.geo_tools_table.item(row, 0))
 
     def export_dxf(self):
+        import ezdxf    # imported on first use (it costs ~0.5 s at startup)
         dwg = None
         dxf_format = self.app.options['geometry_dxf_format']
 

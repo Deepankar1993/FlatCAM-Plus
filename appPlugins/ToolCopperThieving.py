@@ -54,6 +54,7 @@ class ToolCopperThieving(AppTool):
         self.ui = ThievingUI(layout=self.layout, app=self.app)
         self.pluginName = self.ui.pluginName
         self.connect_signals_at_init()
+        self.mark_ui_built()
 
         # Objects involved in Copper thieving
         self.grb_object = None
@@ -165,10 +166,12 @@ class ToolCopperThieving(AppTool):
         self.units = self.app.app_units
         self.geo_steps_per_circle = int(self.app.options["tools_copper_thieving_circle_steps"])
 
-        self.clear_ui(self.layout)
-        self.ui = ThievingUI(layout=self.layout, app=self.app)
-        self.pluginName = self.ui.pluginName
-        self.connect_signals_at_init()
+        rebuilt = self.needs_ui_rebuild()
+        if rebuilt:
+            self.clear_ui(self.layout)
+            self.ui = ThievingUI(layout=self.layout, app=self.app)
+            self.pluginName = self.ui.pluginName
+            self.connect_signals_at_init()
 
         self.ui.clearance_entry.set_value(float(self.app.options["tools_copper_thieving_clearance"]))
         self.ui.margin_entry.set_value(float(self.app.options["tools_copper_thieving_margin"]))

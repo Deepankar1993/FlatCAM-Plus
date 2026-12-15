@@ -178,7 +178,7 @@ class RadioSet(QtWidgets.QWidget):
             if choice['value'] == val:
                 choice['radio'].setChecked(True)
                 return
-        log.error(str(inspect.stack()[1][3]) + " -> Value given is not part of this RadioSet: %s" % str(val))
+        log.error(str(sys._getframe(1).f_code.co_name) + " -> Value given is not part of this RadioSet: %s" % str(val))
         log.error(str(self.choices))
 
     def setOptionsDisabled(self, options: list, val: bool) -> None:
@@ -272,7 +272,7 @@ class RadioSetCross(QtWidgets.QWidget):
             if choice['value'] == val:
                 choice['radio'].setChecked(True)
                 return
-        log.error(str(inspect.stack()[1][3]) + " -> Value given is not part of this RadioSet: %s" % str(val))
+        log.error(str(sys._getframe(1).f_code.co_name) + " -> Value given is not part of this RadioSet: %s" % str(val))
         log.error(str(self.choices))
 
     def setOptionsDisabled(self, options: list, val: bool) -> None:
@@ -3260,9 +3260,9 @@ class FCButton(QtWidgets.QPushButton):
 
 
 class FCLabel(QtWidgets.QLabel):
-    clicked = QtCore.Signal(bool)
-    right_clicked = QtCore.Signal(bool)
-    middle_clicked = QtCore.Signal(bool)
+    clicked = QtCore.pyqtSignal(bool)
+    right_clicked = QtCore.pyqtSignal(bool)
+    middle_clicked = QtCore.pyqtSignal(bool)
 
     def __init__(self, title=None, color=None, b_color=None, bold=None, size=None, parent=None):
         """

@@ -49,6 +49,7 @@ class ToolImage(AppTool):
         self.ui = ImageUI(layout=self.layout, app=self.app)
         self.pluginName = self.ui.pluginName
         self.connect_signals_at_init()
+        self.mark_ui_built()
 
     def run(self, toggle=True):
         self.app.defaults.report_usage("ToolImage()")
@@ -114,10 +115,12 @@ class ToolImage(AppTool):
         self.ui.image_type.activated_custom.connect(self.ui.on_image_type)
 
     def set_tool_ui(self):
-        self.clear_ui(self.layout)
-        self.ui = ImageUI(layout=self.layout, app=self.app)
-        self.pluginName = self.ui.pluginName
-        self.connect_signals_at_init()
+        rebuilt = self.needs_ui_rebuild()
+        if rebuilt:
+            self.clear_ui(self.layout)
+            self.ui = ImageUI(layout=self.layout, app=self.app)
+            self.pluginName = self.ui.pluginName
+            self.connect_signals_at_init()
 
         # ## Initialize form
         self.ui.dpi_entry.set_value(96)

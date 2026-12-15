@@ -28,7 +28,7 @@ import appTranslation as fcTranslate
 import builtins
 
 from appParsers.ParseGerber import Gerber
-from matplotlib.backend_bases import KeyEvent as mpl_key_event
+from appCommon.mpl_lazy import mpl_key_event
 from camlib import grace, flatten_shapely_geometry
 
 fcTranslate.apply_language('strings')
@@ -55,6 +55,7 @@ class ToolIsolation(AppTool, Gerber):
         self.ui = IsoUI(layout=self.layout, app=self.app)
         self.pluginName = self.ui.pluginName
         self.connect_signals_at_init()
+        self.mark_ui_built()
 
         self.init_context_menu()
 
@@ -279,10 +280,12 @@ class ToolIsolation(AppTool, Gerber):
     def set_tool_ui(self):
         self.units = self.app.app_units.upper()
 
-        self.clear_ui(self.layout)
-        self.ui = IsoUI(layout=self.layout, app=self.app)
-        self.pluginName = self.ui.pluginName
-        self.connect_signals_at_init()
+        rebuilt = self.needs_ui_rebuild()
+        if rebuilt:
+            self.clear_ui(self.layout)
+            self.ui = IsoUI(layout=self.layout, app=self.app)
+            self.pluginName = self.ui.pluginName
+            self.connect_signals_at_init()
 
         self.clear_contex_menu()
         self.init_context_menu()
@@ -324,7 +327,7 @@ class ToolIsolation(AppTool, Gerber):
                 self.ui.create_buffer_button.clicked.disconnect(self.on_generate_buffer)
             except TypeError:
                 pass
-            self.ui.create_buffer_button.clicked.connect(self.on_generate_buffer)
+            self.connect_once(self.ui.create_buffer_button.clicked, self.on_generate_buffer)
         else:
             self.ui.create_buffer_button.hide()
 
@@ -454,7 +457,7 @@ class ToolIsolation(AppTool, Gerber):
 
         self.on_rest_machining_check(state=self.app.options["tools_iso_rest"])
 
-        self.ui.tools_table.drag_drop_sig.connect(self.rebuild_ui)
+        self.connect_once(self.ui.tools_table.drag_drop_sig, self.rebuild_ui)
 
     def change_level(self, level):
         """

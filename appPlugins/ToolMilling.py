@@ -26,7 +26,7 @@ import appTranslation as fcTranslate
 import builtins
 
 from appParsers.ParseExcellon import Excellon
-from matplotlib.backend_bases import KeyEvent as mpl_key_event
+from appCommon.mpl_lazy import mpl_key_event
 from camlib import grace
 
 fcTranslate.apply_language('strings')
@@ -454,8 +454,10 @@ class ToolMilling(AppTool, Excellon):
         self.cursor_pos = None
         self.mouse_is_dragging = False
 
-        self.clear_ui(self.layout)
-        self.init_ui()
+        rebuilt = self.needs_ui_rebuild()
+        if rebuilt:
+            self.clear_ui(self.layout)
+            self.init_ui()
 
         self.unset_context_menu()
         self.set_context_menu()
@@ -658,7 +660,7 @@ class ToolMilling(AppTool, Excellon):
             self.ui.object_combo.currentIndexChanged.disconnect()
         except (AttributeError, TypeError):
             pass
-        self.ui.object_combo.currentIndexChanged.connect(self.on_object_changed)
+        self.connect_once(self.ui.object_combo.currentIndexChanged, self.on_object_changed)
 
         self.ui.offset_type_combo.set_value(0)  # 'Path'
 

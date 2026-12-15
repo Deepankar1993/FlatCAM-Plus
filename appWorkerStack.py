@@ -1,6 +1,33 @@
 
+import threading
+from multiprocessing import Pool
+
 from PyQt6 import QtCore
 from appWorker import Worker
+
+
+class LazyPool:
+    """multiprocessing.Pool that starts on first use (or start()), so spawning the worker processes
+    does not compete with building the main window. Proxies the Pool methods FlatCAM uses."""
+
+    def __init__(self, processes):
+        self._processes = processes
+        self._pool = None
+        self._lock = threading.Lock()
+
+    def start(self):
+        with self._lock:
+            if self._pool is None:
+                self._pool = Pool(processes=self._processes)
+        return self._pool
+
+    def __getattr__(self, name):
+        if name in ('terminate', 'join', 'close'):
+            with self._lock:            # waits for a start already under way
+                pool = self._pool
+            # a pool that never started has nothing to stop
+            return (lambda *args, **kwargs: None) if pool is None else getattr(pool, name)
+        return getattr(self.start(), name)
 
 
 class WorkerStack(QtCore.QObject):

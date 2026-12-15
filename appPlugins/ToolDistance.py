@@ -32,6 +32,7 @@ log = logging.getLogger('base')
 
 
 class Distance(AppTool):
+    open_only = False   # a mode tool: a second click switches it off
     plugin_tooltip = _("An interactive ruler for measuring on the canvas: click a first point and a second point and it reports the straight-line distance along with the dx, dy and angle between them. It does not change any object; activate it, click the two points, and read the measurement.")
 
     def __init__(self, app):

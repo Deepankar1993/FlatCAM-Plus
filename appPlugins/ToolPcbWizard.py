@@ -43,6 +43,7 @@ class PcbWizard(AppTool):
         self.ui = WizardUI(layout=self.layout, app=self.app)
         self.pluginName = self.ui.pluginName
         self.connect_signals_at_init()
+        self.mark_ui_built()
 
         self.excellon_loaded = False
         self.inf_loaded = False
@@ -134,10 +135,12 @@ class PcbWizard(AppTool):
         self.integral = 2
         self.fractional = 4
 
-        self.clear_ui(self.layout)
-        self.ui = WizardUI(layout=self.layout, app=self.app)
-        self.pluginName = self.ui.pluginName
-        self.connect_signals_at_init()
+        rebuilt = self.needs_ui_rebuild()
+        if rebuilt:
+            self.clear_ui(self.layout)
+            self.ui = WizardUI(layout=self.layout, app=self.app)
+            self.pluginName = self.ui.pluginName
+            self.connect_signals_at_init()
 
         self.outname = 'file'
 

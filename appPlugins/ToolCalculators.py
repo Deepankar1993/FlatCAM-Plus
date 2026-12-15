@@ -148,11 +148,14 @@ class ToolCalculator(AppTool):
     def set_tool_ui(self):
         self.units = self.app.app_units.lower()
 
-        self.clear_ui(self.layout)
-        self.ui = CalcUI(layout=self.layout, app=self.app)
-        self.pluginName = self.ui.pluginName
+        rebuilt = self.needs_ui_rebuild()
+        if rebuilt:
+            self.clear_ui(self.layout)
+            self.ui = CalcUI(layout=self.layout, app=self.app)
+            self.pluginName = self.ui.pluginName
 
-        self.connect_signals_at_init()
+        if rebuilt:
+            self.connect_signals_at_init()
 
         # ## Initialize form
         # Units Calculator

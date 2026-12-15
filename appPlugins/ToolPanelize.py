@@ -46,6 +46,7 @@ class Panelize(AppTool):
         self.ui = PanelizeUI(layout=self.layout, app=self.app)
         self.pluginName = self.ui.pluginName
         self.connect_signals_at_init()
+        self.mark_ui_built()
 
         # list to hold the temporary objects
         self.objs = []
@@ -126,9 +127,11 @@ class Panelize(AppTool):
         self.ui.reset_button.clicked.connect(self.set_tool_ui)
 
     def set_tool_ui(self):
-        self.clear_ui(self.layout)
-        self.ui = PanelizeUI(layout=self.layout, app=self.app)
-        self.pluginName = self.ui.pluginName
+        rebuilt = self.needs_ui_rebuild()
+        if rebuilt:
+            self.clear_ui(self.layout)
+            self.ui = PanelizeUI(layout=self.layout, app=self.app)
+            self.pluginName = self.ui.pluginName
 
         self.reset_fields()
 
@@ -194,7 +197,8 @@ class Panelize(AppTool):
         self.on_type_obj_index_changed()
         self.on_type_box_index_changed()
 
-        self.connect_signals_at_init()
+        if rebuilt:
+            self.connect_signals_at_init()
 
         # Show/Hide Advanced Options
         app_mode = self.app.options["global_app_level"]

@@ -24,7 +24,8 @@ from appObjects.GeometryObject import GeometryObject
 from appObjects.GerberObject import GerberObject
 from appObjects.ScriptObject import ScriptObject
 
-import inspect  # TODO: Remove
+import inspect
+import sys  # TODO: Remove
 
 import re
 import logging
@@ -596,7 +597,7 @@ class ObjectCollection(QtCore.QAbstractItemModel):
         # return QtWidgets.QAbstractItemModel.flags(self, index)
 
     def append(self, obj, active=False, to_index=None):
-        self.app.log.debug(str(inspect.stack()[1][3]) + " --> OC.append()")
+        self.app.log.debug(str(sys._getframe(1).f_code.co_name) + " --> OC.append()")
 
         name = obj.obj_options["name"]
 
@@ -682,7 +683,7 @@ class ObjectCollection(QtCore.QAbstractItemModel):
         :return: [xmin, ymin, xmax, ymax]
         :rtype: list
         """
-        self.app.log.debug(str(inspect.stack()[1][3]) + "--> OC.get_bounds()")
+        self.app.log.debug(str(sys._getframe(1).f_code.co_name) + "--> OC.get_bounds()")
 
         # TODO: Move the operation out of here.
 
@@ -838,7 +839,7 @@ class ObjectCollection(QtCore.QAbstractItemModel):
         self.app.all_objects_list = self.get_list()
 
     def delete_all(self):
-        self.app.log.debug(str(inspect.stack()[1][3]) + "--> OC.delete_all()")
+        self.app.log.debug(str(sys._getframe(1).f_code.co_name) + "--> OC.delete_all()")
 
         self.app.object_status_changed.emit(None, 'delete_all', '')
 

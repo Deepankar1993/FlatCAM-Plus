@@ -51,6 +51,7 @@ class SolderPaste(AppTool):
         self.ui = SolderUI(layout=self.layout, app=self.app, solder_class=self)
         self.pluginName = self.ui.pluginName
         self.connect_signals_at_init()
+        self.mark_ui_built()
 
         self.tooltable_tools = {}
         self.tooluid = 0
@@ -184,10 +185,12 @@ class SolderPaste(AppTool):
             self.ui.tools_table.selectAll()
 
     def set_tool_ui(self):
-        self.clear_ui(self.layout)
-        self.ui = SolderUI(layout=self.layout, app=self.app, solder_class=self)
-        self.pluginName = self.ui.pluginName
-        self.connect_signals_at_init()
+        rebuilt = self.needs_ui_rebuild()
+        if rebuilt:
+            self.clear_ui(self.layout)
+            self.ui = SolderUI(layout=self.layout, app=self.app, solder_class=self)
+            self.pluginName = self.ui.pluginName
+            self.connect_signals_at_init()
 
         self.form_fields.update({
             "tools_solderpaste_new":            self.ui.addtool_entry,

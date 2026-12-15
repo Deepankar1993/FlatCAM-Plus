@@ -60,6 +60,7 @@ class ToolLaser(AppTool):
         # #####################################    Signals     ########################################################
         # #############################################################################################################
         self.connect_signals_at_init()
+        self.mark_ui_built()
 
     def on_type_obj_index_changed(self, val):
         obj_type = 2 if val == 'geo' else 0
@@ -151,10 +152,12 @@ class ToolLaser(AppTool):
 
     def set_tool_ui(self):
 
-        self.clear_ui(self.layout)
-        self.ui = LaserUI(layout=self.layout, app=self.app, presets=self.presets)
-        self.pluginName = self.ui.pluginName
-        self.connect_signals_at_init()
+        rebuilt = self.needs_ui_rebuild()
+        if rebuilt:
+            self.clear_ui(self.layout)
+            self.ui = LaserUI(layout=self.layout, app=self.app, presets=self.presets)
+            self.pluginName = self.ui.pluginName
+            self.connect_signals_at_init()
 
         self._loading_ui = True
 

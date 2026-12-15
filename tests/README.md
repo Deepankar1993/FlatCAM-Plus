@@ -14,6 +14,7 @@ Run them with the build virtualenv (the one that has PyQt6/shapely/vispy), from 
 .venv-build\Scripts\python.exe tests\perf_probe.py
 .venv-build\Scripts\python.exe tests\etch_test.py
 .venv-build\Scripts\python.exe tests\xtool_smoke.py
+.venv-build\Scripts\python.exe tests\ui_speed_smoke.py
 ```
 
 - **perf_probe.py** — loads a sample Gerber and times the interactive hot paths
@@ -27,6 +28,10 @@ Run them with the build virtualenv (the one that has PyQt6/shapely/vispy), from 
   suggests marks, exports a job folder (SVGs, `.nc`, `.drl`, `job.txt`), checks alignment `M0` pauses, `G21`,
   the 3.175 mm mark tool, test patterns, stale-file removal and that no temp objects remain; also drives the
   real `on_export()` worker path. Prints `XTOOL SMOKE: PASS=n FAIL=n`.
+- **ui_speed_smoke.py** — checks the UI speed work on the real App: every Plugins-menu panel opens from
+  its menu entry, a second click keeps it open, reopening reuses the same panel without connecting a
+  handler twice, Reset still works; Move to Origin moves the geometry, the drawn shapes and the
+  embedded source, and rebuilds the source only when it is read. Prints `UI SPEED SMOKE: PASS=n FAIL=n`.
 
 Each script puts the repo root on `sys.path` and `chdir`s to it, so it can be launched
 from anywhere, and exits via `os._exit` so no "Save changes?" dialog appears.

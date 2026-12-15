@@ -23,7 +23,7 @@ from appGUI.preferences.geometry.GeometryPreferencesUI import GeometryPreference
 from appGUI.preferences.gerber.GerberPreferencesUI import GerberPreferencesUI
 from appEditors.appGeoEditor import FCShapeTool
 
-from matplotlib.backend_bases import KeyEvent as mpl_key_event
+from appCommon.mpl_lazy import mpl_key_event
 
 import webbrowser
 

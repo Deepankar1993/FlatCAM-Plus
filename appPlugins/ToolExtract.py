@@ -44,6 +44,7 @@ class ToolExtract(AppTool):
         self.ui = ExtractUI(layout=self.layout, app=self.app)
         self.pluginName = self.ui.pluginName
         self.connect_signals_at_init()
+        self.mark_ui_built()
 
     def on_object_combo_changed(self):
         extract_plugin_found = False
@@ -186,10 +187,12 @@ class ToolExtract(AppTool):
         self.ui.gerber_object_combo.currentIndexChanged.connect(self.on_object_combo_changed)
 
     def set_tool_ui(self):
-        self.clear_ui(self.layout)
-        self.ui = ExtractUI(layout=self.layout, app=self.app)
-        self.pluginName = self.ui.pluginName
-        self.connect_signals_at_init()
+        rebuilt = self.needs_ui_rebuild()
+        if rebuilt:
+            self.clear_ui(self.layout)
+            self.ui = ExtractUI(layout=self.layout, app=self.app)
+            self.pluginName = self.ui.pluginName
+            self.connect_signals_at_init()
 
         self.reset_fields()
 

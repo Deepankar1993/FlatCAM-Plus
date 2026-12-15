@@ -27,7 +27,6 @@ import builtins
 
 from appObjects.AppObjectTemplate import ObjectDeleted
 from appGUI.VisPyVisuals import *
-from appGUI.PlotCanvasLegacy import ShapeCollectionLegacy
 from appEditors.appTextEditor import AppTextEditor
 
 from camlib import CNCjob
@@ -38,7 +37,7 @@ import glob
 import random
 from io import StringIO
 
-from matplotlib.backend_bases import KeyEvent as mpl_key_event
+from appCommon.mpl_lazy import mpl_key_event
 
 # try:
 #     from foronoi import Voronoi
@@ -133,6 +132,7 @@ class ToolLevelling(AppTool, CNCjob):
         self.pluginName = self.ui.pluginName
 
         self.connect_signals_at_init()
+        self.mark_ui_built()
 
     def install(self, icon=None, separator=None, **kwargs):
         AppTool.install(self, icon, separator, shortcut='', **kwargs)
@@ -249,10 +249,12 @@ class ToolLevelling(AppTool, CNCjob):
     def set_tool_ui(self):
         self.units = self.app.app_units.upper()
 
-        self.clear_ui(self.layout)
-        self.ui = LevelUI(layout=self.layout, app=self.app)
-        self.pluginName = self.ui.pluginName
-        self.connect_signals_at_init()
+        rebuilt = self.needs_ui_rebuild()
+        if rebuilt:
+            self.clear_ui(self.layout)
+            self.ui = LevelUI(layout=self.layout, app=self.app)
+            self.pluginName = self.ui.pluginName
+            self.connect_signals_at_init()
 
         # try to select in the CNCJob combobox the active object
         try:
@@ -273,6 +275,7 @@ class ToolLevelling(AppTool, CNCjob):
         if self.app.use_3d_engine:
             self.probing_shapes = ShapeCollection(parent=self.app.plotcanvas.view.scene, layers=1, pool=self.app.pool)
         else:
+            from appGUI.PlotCanvasLegacy import ShapeCollectionLegacy   # matplotlib: legacy engine only
             self.probing_shapes = ShapeCollectionLegacy(obj=self, app=self.app, name=name + "_probing_shapes")
 
         self.form_fields.update({
@@ -332,7 +335,7 @@ class ToolLevelling(AppTool, CNCjob):
             self.ui.object_combo.currentIndexChanged.disconnect()
         except (AttributeError, TypeError):
             pass
-        self.ui.object_combo.currentIndexChanged.connect(self.on_object_changed)
+        self.connect_once(self.ui.object_combo.currentIndexChanged, self.on_object_changed)
 
         self.build_tool_ui()
 
@@ -370,6 +373,7 @@ class ToolLevelling(AppTool, CNCjob):
                 self.probing_shapes = ShapeCollection(parent=self.app.plotcanvas.view.scene, layers=1,
                                                       pool=self.app.pool)
             else:
+                from appGUI.PlotCanvasLegacy import ShapeCollectionLegacy   # matplotlib: legacy engine only
                 self.probing_shapes = ShapeCollectionLegacy(obj=self, app=self.app, name=obj_name + "_probing_shapes")
         else:
             self.ui.al_frame.setDisabled(True)

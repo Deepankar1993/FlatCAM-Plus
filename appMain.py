@@ -42,7 +42,7 @@ from io import StringIO
 import gc
 
 from multiprocessing.connection import Listener, Client
-from multiprocessing import Pool
+import threading
 import socket
 
 import tkinter as tk
@@ -59,7 +59,7 @@ from typing import Union
 
 # App appGUI
 from appGUI.PlotCanvas import PlotCanvas
-from appGUI.PlotCanvasLegacy import PlotCanvasLegacy
+# PlotCanvasLegacy (matplotlib) is imported only when the legacy 2D engine is used
 from appGUI.PlotCanvas3d import PlotCanvas3d
 from appGUI.MainGUI import MainGUI
 from appGUI.VisPyVisuals import ShapeCollection
@@ -110,7 +110,7 @@ from appEditors.appGCodeEditor import AppGCodeEditor
 
 # App Workers
 from appProcess import *
-from appWorkerStack import WorkerStack
+from appWorkerStack import WorkerStack, LazyPool
 
 # App Plugins
 from appPlugins import *
@@ -678,7 +678,16 @@ class App(QtCore.QObject):
         # ###########################################################################################################
         # ###################################### CREATE MULTIPROCESSING POOL #######################################
         # ###########################################################################################################
-        self.pool = Pool(processes=self.options["global_process_number"])
+        # started on first use, or a few seconds after the window is up (spawning the worker processes
+        # during startup competed with building the window); the warm-up thread also loads the GLU
+        # tessellator, deferred from startup, before the first plot needs it
+        self.pool = LazyPool(processes=self.options["global_process_number"])
+
+        def warm_up():
+            self.pool.start()
+            import OpenGL.GLU   # noqa: F401
+        QtCore.QTimer.singleShot(
+            3000, lambda: threading.Thread(target=warm_up, daemon=True, name='warm-up').start())
 
         # ###########################################################################################################
         # ###################################### Clear GUI Settings - once at first start ###########################
@@ -1656,7 +1665,7 @@ class App(QtCore.QObject):
         except Exception:
             pass
 
-        self.pool = Pool(processes=self.options["global_process_number"])
+        self.pool = LazyPool(processes=self.options["global_process_number"])
         self.pool_recreated.emit(self.pool)
 
         gc.collect()
@@ -2883,10 +2892,16 @@ class App(QtCore.QObject):
         # constantly (progress, hovers, tool steps, "Ready", ...), this stalled the whole
         # UI on every little update. Pump at most ~every 80 ms so the status bar still
         # refreshes during long synchronous work without serializing all UI on each call.
+        # Never pump from inside a pump: a message posted by a handler that the pump itself
+        # dispatched (e.g. one object created while another is) nested handlers inside each other.
         now = time.monotonic()
-        if now - getattr(self, '_last_info_pump', 0.0) > 0.08:
+        if now - getattr(self, '_last_info_pump', 0.0) > 0.08 and not getattr(self, '_in_info_pump', False):
             self._last_info_pump = now
-            QtWidgets.QApplication.processEvents()
+            self._in_info_pump = True
+            try:
+                QtWidgets.QApplication.processEvents()
+            finally:
+                self._in_info_pump = False
 
     def info_shell(self, msg, new_line=True):
         """
@@ -4606,9 +4621,9 @@ class App(QtCore.QObject):
 
                 for obj in obj_list:
                     obj.offset((-x, -y))
-                    self.app_obj.object_changed.emit(obj)
 
-                    # Update the object bounding box options
+                    # Update the object bounding box options (here, on the worker: object_changed
+                    # would compute the same bounds again on the GUI thread)
                     a, b, c, d = obj.bounds()
                     obj.obj_options['xmin'] = a
                     obj.obj_options['ymin'] = b
@@ -4622,22 +4637,19 @@ class App(QtCore.QObject):
                         # not all objects have this attribute
                         pass
 
+                    # the embedded Gerber / Excellon / DXF text is rebuilt when it is next read
+                    obj.mark_source_stale()
+
+                # move what is drawn instead of tessellating every shape again, then redraw once
+                shifted = False
                 for obj in obj_list:
-                    obj.plot()
+                    if obj.shift_plot(-x, -y):
+                        shifted = True
+                    else:
+                        obj.plot()
+                if shifted:
+                    self.plotcanvas.shape_collection.redraw([])
                 self.plotcanvas.fit_view()
-
-                for obj in obj_list:
-                    out_name = obj.obj_options["name"]
-
-                    if obj.kind == 'gerber':
-                        obj.source_file = self.f_handlers.export_gerber(
-                            obj_name=out_name, filename=None, local_use=obj, use_thread=False)
-                    elif obj.kind == 'excellon':
-                        obj.source_file = self.f_handlers.export_excellon(
-                            obj_name=out_name, filename=None, local_use=obj, use_thread=False)
-                    elif obj.kind == 'geometry':
-                        obj.source_file = self.f_handlers.export_dxf(
-                            obj_name=out_name, filename=None, local_use=obj, use_thread=False)
                 self.inform.emit('[success] %s...' % _('Origin set'))
 
         if use_thread is True:
@@ -7513,6 +7525,7 @@ class App(QtCore.QObject):
                 self.inform.emit(msg)
                 return 'fail'
         else:
+            from appGUI.PlotCanvasLegacy import PlotCanvasLegacy
             plotcanvas = PlotCanvasLegacy(self)
             if plotcanvas.status != 'ok':
                 return 'fail'

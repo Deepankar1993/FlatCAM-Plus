@@ -22,7 +22,7 @@ import appTranslation as fcTranslate
 import builtins
 
 from appParsers.ParseGerber import Gerber
-from matplotlib.backend_bases import KeyEvent as mpl_key_event
+from appCommon.mpl_lazy import mpl_key_event
 from camlib import flatten_shapely_geometry
 
 fcTranslate.apply_language('strings')
@@ -50,6 +50,7 @@ class ToolFollow(AppTool, Gerber):
         self.ui = FollowUI(layout=self.layout, app=self.app)
         self.pluginName = self.ui.pluginName
         self.connect_signals_at_init()
+        self.mark_ui_built()
 
         # disconnect flags
         self.area_sel_disconnect_flag = False
@@ -137,10 +138,12 @@ class ToolFollow(AppTool, Gerber):
     def set_tool_ui(self):
         self.units = self.app.app_units.upper()
 
-        self.clear_ui(self.layout)
-        self.ui = FollowUI(layout=self.layout, app=self.app)
-        self.pluginName = self.ui.pluginName
-        self.connect_signals_at_init()
+        rebuilt = self.needs_ui_rebuild()
+        if rebuilt:
+            self.clear_ui(self.layout)
+            self.ui = FollowUI(layout=self.layout, app=self.app)
+            self.pluginName = self.ui.pluginName
+            self.connect_signals_at_init()
 
         self.ui.select_method_radio.set_value('all')     # _("All")
         self.ui.area_shape_radio.set_value('square')
@@ -166,9 +169,9 @@ class ToolFollow(AppTool, Gerber):
         self.change_level(app_mode)
 
         # SIGNALS
-        self.ui.simplify_cb.stateChanged.connect(self.on_simplify_changed)
-        self.ui.tol_entry.valueChanged.connect(self.on_tolerance_changed)
-        self.ui.union_cb.stateChanged.connect(self.on_union_changed)
+        self.connect_once(self.ui.simplify_cb.stateChanged, self.on_simplify_changed)
+        self.connect_once(self.ui.tol_entry.valueChanged, self.on_tolerance_changed)
+        self.connect_once(self.ui.union_cb.stateChanged, self.on_union_changed)
 
     def on_simplify_changed(self, checked):
         self.app.options["tools_follow_simplification"] = checked

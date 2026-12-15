@@ -8,6 +8,16 @@ CHANGELOG for FlatCAM Evo beta
 
 =================================================
 
+16.12.2026  (faster UI: plugin buttons, panels, Move to Origin, startup)
+
+- Plugin buttons (toolbar, menu, Quick Plugins bar, shortcuts) only open their plugin: a second click on an open plugin no longer closes it, a click while it is opening is ignored, and the busy cursor shows at once. The menu entries open the plugin on the next turn of the event loop, so the menu closes first. Distance, Object Distance and Move keep their on/off toggle.
+- Plugin panels are built once and reused (rebuilt only when the units or the decimals change); before, about 30 plugins built their whole panel again on every open.
+- xTool Job: opening the plugin no longer places the registration marks on the GUI thread (up to 5-6 s with a full board loaded); the placement, keep-out and no-go geometry are computed on a worker and the marks drawn when ready. Export waits for a placement still running instead of exporting the old marks.
+- Move to Origin: the geometry is moved with one vectorised call (Gerber and Excellon), the drawn shapes are shifted in place instead of re-plotted, and the embedded source files are no longer re-exported for every object; each is rebuilt the first time it is read (save source, project save, copy).
+- Faster start: matplotlib (only the legacy 2D engine needs it), ezdxf (DXF import/export) and the OpenGL tessellator are imported on first use; the multiprocessing pool starts on first use or a few seconds after the window is up.
+- Status messages no longer pump the event loop from inside a pump (one object's creation could run inside another's while a project loaded); debug logging no longer calls inspect.stack(), which read source files from disk.
+- New test: tests/ui_speed_smoke.py.
+
 15.12.2026  (xTool: marks follow a moved board)
 
 - xTool Job: with Outside / Inside (auto) placement the registration marks are placed again at export when the board was moved after they were placed (e.g. Move to Origin); before, the export failed with "Mark A is outside the board". The board shape is no longer read from a stale cache after a move. Manual placement keeps its marks; its error now says to click Suggest marks.
