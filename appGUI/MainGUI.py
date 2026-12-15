@@ -33,6 +33,7 @@ from appGUI.preferences.tools.PluginsEngravingPreferencesUI import PluginsEngrav
 
 from appGUI.preferences.utilities.UtilPreferencesUI import UtilPreferencesUI
 from appObjects.ObjectCollection import EventSensitiveListView
+from appGUI.QuickPluginsBar import QuickPluginsBar
 
 import subprocess
 import os
@@ -2091,6 +2092,11 @@ class MainGUI(QtWidgets.QMainWindow):
         self.grb_edit_toolbar.setObjectName('GrbEditor_TB')
         self.grb_edit_toolbar.setStyleSheet("QToolBar{spacing:0px;}")
         self.addToolBar(self.grb_edit_toolbar)
+
+        # user-chosen plugin shortcuts, on the right by default (filled once the plugins are
+        # installed: App.install_tools)
+        self.quick_plugins_bar = QuickPluginsBar(self.app, self)
+        self.addToolBar(QtCore.Qt.ToolBarArea.RightToolBarArea, self.quick_plugins_bar)
 
         # ### INFOBAR TOOLBARS ###################################################
         self.delta_coords_toolbar = CoordsToolbar(_('Delta Coordinates Toolbar'))

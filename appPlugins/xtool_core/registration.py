@@ -34,6 +34,13 @@ KEEPOUT_TOL = 0.05
 _INSIDE_INSET = 0.02       # mm, keeps a suggested inside mark strictly within its free area
 _MAX_GRID_POINTS = 40000   # candidate spots scanned for an inside suggestion
 _FIT_STEPS = 10            # bisection steps for the "largest mark that fits" suggestion
+# a spot counts as "about as far" from the other marks as the best one within this fraction;
+# among those, the one nearest a corner of an unused quarter is taken
+_NEAR_BEST = 0.85
+# smallest-spacing warning: half the shorter side from this board size (mm) up, a quarter at
+# SPREAD_SMALL_BOARD and below
+SPREAD_LARGE_BOARD = 60.0
+SPREAD_SMALL_BOARD = 30.0
 
 
 class MarkSize(namedtuple('MarkSize', 'drill ring keepout')):
@@ -154,9 +161,20 @@ class Registration:
             out.append('rotation')
         return out
 
+    def min_spacing(self):
+        """(distance, name, name) of the two closest marks, or None with fewer than 2."""
+        best = None
+        named = self.named()
+        for i, (n1, m1) in enumerate(named):
+            for n2, m2 in named[i + 1:]:
+                d = math.hypot(m1.x - m2.x, m1.y - m2.y)
+                if best is None or d < best[0]:
+                    best = (d, n1, n2)
+        return best
+
     # ------------------------------------------------------------ validation
     def validate(self, board_poly, size=DEFAULT_SIZE, copper=None, holes=None, pours=None,
-                 require_inside=True, gap=0.0):
+                 require_inside=True, gap=0.0, nogo=None):
         """(severity, message) problems.
 
         ``size``: MarkSize (or a bare drill diameter). Each mark (keep-out included, radius
@@ -170,8 +188,11 @@ class Registration:
         keep-out clear of drill holes (errors). ``pours``: [(side, geometry)] copper pours; a
         mark may sit in a pour (its keep-out is burned bare, isolating the ring), but the
         keep-out plus ``gap`` must be fully inside the pour or fully clear of it.
+        ``nogo``: footprint areas (silkscreen / courtyard / fab outlines, filled; see
+        ``footprint_nogo``): a mark on one is a warning (the automatic placement avoids them).
 
-        Fewer than 3 marks, or a symmetric pattern, is a warning; fewer than 2 an error."""
+        Fewer than 3 marks, a symmetric pattern, or marks closer together than half the
+        board's shorter side is a warning; fewer than 2 an error."""
         size = as_size(size)
         problems = []
         n = len(self.marks)
@@ -198,6 +219,15 @@ class Registration:
                                      {'mirror': 'mirror symmetric about the flip line',
                                       'rotation': 'symmetric under a 180 degree turn'}[k]
                                      for k in sym)))
+        bx0, by0, bx1, by1 = board_poly.bounds
+        short = min(bx1 - bx0, by1 - by0)
+        want, frac = min_mark_spread(short)
+        sp = self.min_spacing()
+        if sp is not None and sp[0] < want - 1e-9:
+            problems.append(('warning', 'Marks %s and %s are only %.1f mm apart (the smallest '
+                             'spacing); spread the marks to at least %.1f mm (%s of the board\'s '
+                             '%.0f mm shorter side).'
+                             % (sp[1], sp[2], sp[0], want, _fraction_text(frac), short)))
         inner = board_poly.buffer(-(BOARD_CLEARANCE - KEEPOUT_TOL))
         for name, m in named:
             centre = Point(m.x, m.y)
@@ -208,7 +238,8 @@ class Registration:
             if inside:
                 if not board_poly.intersects(centre):
                     problems.append(('error', 'Mark %s is outside the board; this placement '
-                                     'needs the marks inside the board outline.' % name))
+                                     'needs the marks inside the board outline (if the board '
+                                     'was moved, click Suggest marks).' % name))
                 elif not inner.contains(disc):
                     problems.append(('error', 'Mark %s is too close to the board edge: keep '
                                      'the mark and its keep-out at least %g mm inside the board.'
@@ -219,6 +250,9 @@ class Registration:
                                  % (name, BOARD_CLEARANCE)))
             if r > 0:
                 problems += _keepout_problems(name, m, size, copper, holes, pours, gap)
+                if _nonempty(nogo) and disc.buffer(-KEEPOUT_TOL).intersects(nogo):
+                    problems.append(('warning', 'Mark %s sits on a footprint outline or '
+                                     'silkscreen.' % name))
         if self.method == 'pin':
             kind, v = self.flip_axis()
             k = 0 if kind == 'x' else 1
@@ -261,10 +295,11 @@ class Registration:
         return Registration(pts, method, direction, centre)
 
     @staticmethod
-    def free_area(board_poly, size, copper=None, holes=None, pours=None, gap=0.0):
+    def free_area(board_poly, size, copper=None, holes=None, pours=None, gap=0.0, nogo=None):
         """Region where an inside mark CENTRE may go: the mark with its keep-out stays
         BOARD_CLEARANCE inside the board, the keep-out plus ``gap`` clear of copper (both
-        sides) and pour edges, the keep-out clear of drill holes. May be empty."""
+        sides) and pour edges, the keep-out clear of drill holes and of ``nogo`` (footprint
+        areas). May be empty."""
         size = as_size(size)
         r = size.outer
         area = board_poly.buffer(-(r + BOARD_CLEARANCE - KEEPOUT_TOL))
@@ -276,18 +311,23 @@ class Registration:
         pour = unary_union([g for _side, g in (pours or ()) if _nonempty(g)])
         if _nonempty(pour):
             area = area.difference(pour.boundary.buffer(r + gap - KEEPOUT_TOL, 32))
+        if _nonempty(nogo):
+            area = area.difference(nogo.buffer(r - KEEPOUT_TOL, 32))
         return area.buffer(-_INSIDE_INSET)
 
     @staticmethod
     def suggest_inside(board_poly, method, direction, size, copper=None, holes=None,
-                       pours=None, gap=0.0, centre=None):
-        """Marks inside the board in free space (see ``free_area``), at the given size.
+                       pours=None, gap=0.0, centre=None, nogo=None):
+        """Marks inside the board in free space (see ``free_area``; ``nogo`` = footprint
+        areas from ``footprint_nogo``), at the given size, spread as far apart as the board
+        allows: one in each quarter of the board, as close to its corner as clearance allows.
 
-        Returns ``(Registration, warnings)``. A and B: align by eye, the two free spots
-        farthest apart; pin jig, the lowest and highest free spots on the flip line. C and
-        D: the free spots farthest from the marks already placed, each picked so the
-        pattern stays lopsided. Raises ValueError (with the largest mark size that would fit
-        at least 3 marks) when fewer than 3 marks fit."""
+        Returns ``(Registration, warnings)``. Align by eye: A in the lower-left quarter, B in
+        the upper-right, C upper-left, D lower-right. Pin jig: A and B the lowest and highest
+        free spots on the flip line, C and D in two opposite quarters. The last mark placed is
+        moved along its quarter's spots until the pattern is lopsided. A quarter with no free
+        spot falls back to the free spot farthest from the other marks. Raises ValueError
+        (with the largest mark size that would fit at least 3 marks) when fewer than 3 fit."""
         size = as_size(size)
         if size.drill <= 0:
             raise ValueError('Mark drill must be greater than zero.')
@@ -295,7 +335,7 @@ class Registration:
             b = board_poly.bounds
             centre = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)
         reg = _place_inside(board_poly, method, direction, size, copper, holes, pours, gap,
-                            centre)
+                            centre, nogo)
         if reg is not None and len(reg.marks) >= 3:
             warnings = []
             if len(reg.marks) == 3:
@@ -307,7 +347,7 @@ class Registration:
         for _ in range(_FIT_STEPS):
             mid = (lo + hi) / 2.0
             r = _place_inside(board_poly, method, direction, size.scaled(mid), copper, holes,
-                              pours, gap, centre)
+                              pours, gap, centre, nogo)
             if r is not None and len(r.marks) >= 3:
                 lo = mid
             else:
@@ -325,40 +365,127 @@ class Registration:
         raise ValueError(msg)
 
 
+def min_mark_spread(short_side):
+    """(distance, fraction): the smallest spacing between any two marks below which a
+    warning is given. Half the board's shorter side on a board 60 mm or more across; a small
+    board has little free space, so the fraction falls to a quarter at 30 mm and below
+    (linearly in between)."""
+    lo, hi = SPREAD_SMALL_BOARD, SPREAD_LARGE_BOARD
+    t = min(max((short_side - lo) / (hi - lo), 0.0), 1.0)
+    frac = 0.25 + 0.25 * t
+    return frac * short_side, frac
+
+
+def _fraction_text(frac):
+    if abs(frac - 0.5) < 1e-9:
+        return 'half'
+    if abs(frac - 0.25) < 1e-9:
+        return 'a quarter'
+    return '%d %%' % round(frac * 100)
+
+
+def footprint_nogo(*geoms):
+    """No-go area for marks from silkscreen / courtyard / fab geometry: every shape with its
+    holes filled, so a closed footprint outline (a rectangle drawn as lines) blocks the whole
+    footprint, not just its line. None when there is nothing."""
+    polys = []
+    for g in geoms:
+        if not _nonempty(g):
+            continue
+        for p in getattr(g, 'geoms', [g]):
+            if p.geom_type == 'Polygon' and not p.is_empty:
+                polys.append(shapely.Polygon(p.exterior))
+            elif p.geom_type in ('LineString', 'LinearRing') and p.is_closed and len(p.coords) > 3:
+                polys.append(shapely.Polygon(p.coords))
+    if not polys:
+        return None
+    out = unary_union([p.buffer(0) for p in polys])
+    return out if not out.is_empty else None
+
+
 def _round_down(size):
     return MarkSize(*[math.floor(v * 100.0) / 100.0 for v in size])
 
 
-def _place_inside(board_poly, method, direction, size, copper, holes, pours, gap, centre):
+def _place_inside(board_poly, method, direction, size, copper, holes, pours, gap, centre,
+                  nogo=None):
     """Registration with 0 (None), 2, 3 or 4 inside marks; None when A and B do not fit."""
-    area = Registration.free_area(board_poly, size, copper, holes, pours, gap)
+    area = Registration.free_area(board_poly, size, copper, holes, pours, gap, nogo)
     if area.is_empty:
         return None
+    pts = _candidates(area)
+    if len(pts) == 0:
+        return None
+    minx, miny, maxx, maxy = board_poly.bounds
+    cx, cy = centre
+    sep = 2.0 * size.outer + 0.1
+    tol = symmetry_tolerance(size)
+    corners = {'LL': (minx, miny), 'UR': (maxx, maxy), 'UL': (minx, maxy), 'LR': (maxx, miny)}
+
+    def quarter(x, y):
+        return ('L' if y < cy else 'U') + ('L' if x < cx else 'R')
+
+    def pick(marks, lopsided=False):
+        """Spacing first: among the spots whose distance to the nearest placed mark is within
+        _NEAR_BEST of the best possible, the one in a quarter no mark uses yet, nearest that
+        quarter's corner (else nearest any corner). With ``lopsided`` the pattern must stay
+        without symmetry. None when no spot is ``sep`` clear of the marks."""
+        m = np.asarray([(p.x, p.y) for p in marks])
+        d = np.sqrt(((pts[:, None, :] - m[None, :, :]) ** 2).sum(-1)).min(axis=1)
+        ok = d >= sep
+        if not ok.any():
+            return None
+        best = d[ok].max()
+        near = np.nonzero(ok & (d >= best * _NEAR_BEST))[0]
+        used = {quarter(p.x, p.y) for p in marks}
+        x, y = pts[near, 0], pts[near, 1]
+        # distance to the corner of the spot's own quarter, unused quarters first
+        qd = np.empty(len(near))
+        in_free = np.zeros(len(near), dtype=bool)
+        for k, (qx, qy) in corners.items():
+            mask = np.array([quarter(a, b) == k for a, b in zip(x, y)], dtype=bool)
+            # ties go upper-left, lower-right, upper-right, lower-left (C upper-left, D lower-right)
+            qd[mask] = np.hypot(x[mask] - qx, y[mask] - qy) + 1e-6 * ('UL', 'LR', 'UR', 'LL').index(k)
+            if k not in used:
+                in_free |= mask
+        order = list(near[np.lexsort((qd, ~in_free))])
+        # then every other clear spot, farthest first (only reached when the near-best ones
+        # all leave the pattern symmetric)
+        if lopsided:
+            rest = np.nonzero(ok)[0]
+            seen = set(order)
+            order += [i for i in rest[np.argsort(-d[rest])] if i not in seen]
+        for i in order:
+            if lopsided and Registration(marks + [Mark(*pts[i])], method, direction,
+                                         centre).symmetry(tol):
+                continue
+            return _tidy(Point(pts[i]), area)
+        return None
+
     lr = direction == 'lr'
     if method == 'pin':
-        minx, miny, maxx, maxy = board_poly.bounds
-        v = centre[0] if lr else centre[1]
+        v = cx if lr else cy
         line = LineString([(v, miny - 1), (v, maxy + 1)] if lr else [(minx - 1, v), (maxx + 1, v)])
         ts = [c[1] if lr else c[0] for c in _coords(area.intersection(line))]
         if not ts or max(ts) - min(ts) < MIN_MARK_DISTANCE:
             return None
-        a, b = ((Mark(v, min(ts)), Mark(v, max(ts))) if lr else
-                (Mark(min(ts), v), Mark(max(ts), v)))
+        marks = ([Mark(v, min(ts)), Mark(v, max(ts))] if lr else
+                 [Mark(min(ts), v), Mark(max(ts), v)])
     else:
+        # A and B: the two free spots farthest apart (on a clear board the lower-left and
+        # upper-right corners)
         pair = _farthest_pair(area)
         if pair is None or pair[0].distance(pair[1]) < MIN_MARK_DISTANCE:
             return None
-        a, b = (_tidy(p, area) for p in pair)
-    marks = [a, b]
-    pts = _candidates(area)
-    sep = 2.0 * size.outer + 0.1
-    tol = symmetry_tolerance(size)
-    for _ in range(2):                                     # C, then D
-        pick = _next_mark(pts, marks, sep, tol, method, direction, centre)
-        if pick is None:
-            break
-        marks.append(_tidy(Point(pick), area))
-    return Registration(marks, method, direction, centre)
+        marks = [_tidy(p, area) for p in pair]
+    c = pick(marks)
+    if c is not None:
+        d = pick(marks + [c], lopsided=True)
+        if d is not None:
+            return Registration(marks + [c, d], method, direction, centre)
+        # only three fit: the three must be lopsided on their own
+        c = pick(marks, lopsided=True)
+    return Registration(marks + ([c] if c is not None else []), method, direction, centre)
 
 
 def _next_mark(pts, marks, sep, tol, method, direction, centre):
@@ -366,12 +493,16 @@ def _next_mark(pts, marks, sep, tol, method, direction, centre):
     lopsided, or None."""
     if len(pts) == 0:
         return None
+    if not marks:
+        return tuple(pts[0])
     m = np.asarray([(p.x, p.y) for p in marks])
     d = np.sqrt(((pts[:, None, :] - m[None, :, :]) ** 2).sum(-1)).min(axis=1)
     order = np.argsort(-d)
     for i in order:
         if d[i] < sep:
             return None
+        if tol is None:
+            return tuple(pts[i])
         trial = Registration(marks + [Mark(*pts[i])], method, direction, centre)
         if not trial.symmetry(tol):
             return tuple(pts[i])

@@ -14,6 +14,9 @@ COL_MASK_OPEN = '#FF8000'
 COL_DRILL_CENTRE = '#8000FF'
 
 MARK_DIA_CHOICES = (0.8, 1.0, 1.2, 3.175)
+# xTool M2 10 W module speed limits, mm/s
+MAX_SCORE_SPEED = 300.0
+MAX_ENGRAVE_SPEED = 600.0
 
 
 @dataclass
@@ -33,7 +36,7 @@ class XToolSettings:
     # laser starting settings written into job.txt (xTool Studio)
     engrave_speed: float = 600.0       # mm/s: pad rings, edge band, mark rings
     engrave_power: float = 90.0        # %
-    score_speed: float = 590.0         # mm/s: trace lines
+    score_speed: float = 300.0         # mm/s: trace lines (the M2's score maximum)
     score_power_min: float = 85.0      # %
     score_power_max: float = 90.0      # %
 
@@ -60,6 +63,12 @@ class XToolSettings:
         elif not (0.20 <= self.gap <= 0.30):
             problems.append(('warning', 'Gap is outside the recommended 0.20-0.30 mm range.'))
         problems += self.mark_size_problems()
+        if self.score_speed > MAX_SCORE_SPEED:
+            problems.append(('warning', 'Score speed %g mm/s is above the M2 maximum of %g mm/s.'
+                             % (self.score_speed, MAX_SCORE_SPEED)))
+        if self.engrave_speed > MAX_ENGRAVE_SPEED:
+            problems.append(('warning', 'Engrave speed %g mm/s is above the M2 maximum of %g mm/s.'
+                             % (self.engrave_speed, MAX_ENGRAVE_SPEED)))
         return problems
 
     def mark_size_problems(self):

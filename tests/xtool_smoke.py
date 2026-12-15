@@ -157,6 +157,10 @@ def run_tests(app_qt, fc, out_dir):
     tool.run(toggle=False)
     _pump(app_qt)
     tool.refresh_layer_combos()
+    # pin the mark size: the expectations below must not depend on the user's saved prefs
+    tool._set_mark_dia(3.175)
+    tool.ui.mark_ring_entry.set_value(0.3)
+    tool.ui.mark_keepout_entry.set_value(0.5)
     tool.ui.top_copper_combo.set_value("sq_small")
     tool.ui.outline_combo.set_value("sq_small")
     tool.ui.name_entry.set_value("smoke board")
@@ -209,6 +213,24 @@ def run_tests(app_qt, fc, out_dir):
     record("marks_inside_diagonal", reg is not None and 4.0 < reg.a.x < 4.4 and 4.0 < reg.a.y < 4.4
            and 37.6 < reg.b.x < 38.0 and 37.6 < reg.b.y < 38.0, repr(reg))
     record("export_enabled", tool.ui.export_button.isEnabled(), tool.ui.status_label.text()[:80])
+
+    # board moved after the marks were placed (Move to Origin): the export re-places them
+    def _shift(d):
+        for n in ("sq_top", "sq_edge"):
+            fc.collection.get_by_name(n).offset((d, d))
+    try:
+        _shift(100.0)
+        tool.collect_export_job()
+        moved = tool.registration_from_ui()
+        record("marks_follow_moved_board", moved is not None and reg is not None
+               and abs(moved.a.x - reg.a.x - 100.0) < 0.05 and abs(moved.a.y - reg.a.y - 100.0) < 0.05,
+               repr(moved))
+    except Exception as e:
+        record("marks_follow_moved_board", False, repr(e))
+    finally:
+        _shift(-100.0)
+        tool.collect_export_job()
+        _pump(app_qt)
 
     summary = tool._export_sync()
     _pump(app_qt, 20)

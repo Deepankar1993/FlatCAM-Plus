@@ -116,13 +116,29 @@ def tools_to_mm(tools, factor):
     return out
 
 
+def mark_label_shapes(name, mark, outer_mm, centre, factor):
+    """[Polygons] of the letter ``name`` drawn beside a mark for the canvas, in app units
+    (``factor`` = mm per app unit): on the side away from the board ``centre``, clear of the
+    mark (radius ``outer_mm``), its height scaled with the mark (at least 1.6 mm)."""
+    from .stroke_font import text_to_polygons
+    h = max(1.6, 1.4 * outer_mm)
+    w = h * 4.0 / 6.0
+    gap = outer_mm + 0.4 * h
+    x = mark.x + gap if mark.x >= centre[0] else mark.x - gap - w
+    y = mark.y - h / 2.0
+    g = geom_to_mm(text_to_polygons(name, h, (x, y)), 1.0 / factor)
+    return [p for p in getattr(g, 'geoms', [g]) if p.geom_type == 'Polygon']
+
+
 def mark_draw_shapes(mark, size_mm, factor):
-    """(burned area, [cross segments]) for canvas drawing, built in mm then scaled to app
-    units (``factor`` = mm per app unit). ``size_mm``: (drill, ring, keep-out) or a bare
-    drill diameter. Segments are separate LineStrings because the legacy matplotlib
-    collection cannot iterate Shapely 2 multi-geometries."""
+    """([burned Polygons], [cross segments]) for canvas drawing, built in mm then scaled to
+    app units (``factor`` = mm per app unit). ``size_mm``: (drill, ring, keep-out) or a bare
+    drill diameter. The burn is the hole disc plus the keep-out annulus, returned as separate
+    Polygons and the cross as separate LineStrings: neither canvas backend draws Shapely
+    multi-geometries (VisPy skips them, matplotlib cannot iterate them)."""
     if not isinstance(size_mm, (tuple, list)):
         size_mm = (size_mm, 0.3, 0.5)
-    ring = geom_to_mm(mark_burn(mark, *size_mm), 1.0 / factor)
+    burn = geom_to_mm(mark_burn(mark, *size_mm), 1.0 / factor)
     cross = geom_to_mm(mark_cross(mark, *size_mm), 1.0 / factor)
-    return ring, list(getattr(cross, 'geoms', [cross]))
+    polys = [p for p in getattr(burn, 'geoms', [burn]) if p.geom_type == 'Polygon']
+    return polys, list(getattr(cross, 'geoms', [cross]))

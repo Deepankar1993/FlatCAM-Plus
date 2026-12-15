@@ -27,8 +27,8 @@ from .test_patterns import build_test_patterns
 
 __all__ += ['build_test_patterns']
 
-from .adapter import (mark_draw_shapes, NONE_LABEL, guess_layers, geom_to_mm, tools_to_mm,
-                      kicad_layer_files)
+from .adapter import (mark_draw_shapes, mark_label_shapes, NONE_LABEL, guess_layers,
+                      geom_to_mm, tools_to_mm, kicad_layer_files)
 
 __all__ += ['mark_draw_shapes', 'NONE_LABEL', 'guess_layers', 'geom_to_mm', 'tools_to_mm',
             'kicad_layer_files']

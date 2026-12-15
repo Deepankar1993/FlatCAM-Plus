@@ -19,12 +19,18 @@ from appPlugins.xtool_core import (XToolSettings, Registration, Mark, MarkSize, 
                                    MARK_DIA_CHOICES,
                                    BoardInput, guess_layers, kicad_layer_files,
                                    geom_to_mm, tools_to_mm, outline_polygon, drill_holes, keepout_copper, NONE_LABEL,
-                                   mark_draw_shapes, build_job, sanitise_name, build_test_patterns)
+                                   mark_draw_shapes, mark_label_shapes, build_job, sanitise_name,
+                                   build_test_patterns)
 # Pure (Qt-free) export helpers live in the core so headless tests can import them.
 from appPlugins.xtool_core.cnc import (to_mm_factor, scale_tools_dict, marks_excellon_tools,  # noqa: F401
                                        pp_pause_kind, pause_preamble, outline_cut_path)
 from appPlugins.xtool_core.job import (resolve_out_dir, SUFFIX_OUTLINE, SUFFIX_MARKS_DRILL, SUFFIX_DRILL, SUFFIX_DRILL_DRL,
                                        KNOWN_SUFFIXES)
+from appPlugins.xtool_core.settings import MAX_ENGRAVE_SPEED, MAX_SCORE_SPEED
+from appPlugins.xtool_core.registration import footprint_nogo
+
+# KiCad footprint-outline layers that are no-go for registration marks (with the silkscreen)
+_NOGO_LAYER = re.compile(r'courtyard|crtyd|[._-]fab\b|[fb][._]fab', re.IGNORECASE)
 from appAutomation.job_runner import is_failure_result
 
 import logging
@@ -173,7 +179,8 @@ class ToolXTool(AppTool):
         ui.mark_dia_combo.currentTextChanged.connect(self.on_mark_dia_changed)
         ui.name_entry.textChanged.connect(self.update_export_enabled)
         ui.pp_combo.currentIndexChanged.connect(self.update_export_enabled)
-        for combo in (ui.bottom_copper_combo, ui.drills_combo):
+        for combo in (ui.bottom_copper_combo, ui.drills_combo, ui.top_legend_combo,
+                      ui.bottom_legend_combo):
             combo.currentIndexChanged.connect(self.on_keepout_layers_changed)
 
         ui.out_dir_button.clicked.connect(self.on_choose_out_dir)
@@ -408,9 +415,10 @@ class ToolXTool(AppTool):
             flip_dir=ui.flip_dir_radio.get_value(),
             kerf=ui.kerf_entry.get_value(),
             # laser power/speed for job.txt: Preferences only
-            engrave_speed=opt('tools_xtool_engrave_speed', base.engrave_speed),
+            # (capped at the M2 module's limits: an older saved value may be higher)
+            engrave_speed=min(opt('tools_xtool_engrave_speed', base.engrave_speed), MAX_ENGRAVE_SPEED),
             engrave_power=opt('tools_xtool_engrave_power', base.engrave_power),
-            score_speed=opt('tools_xtool_score_speed', base.score_speed),
+            score_speed=min(opt('tools_xtool_score_speed', base.score_speed), MAX_SCORE_SPEED),
             score_power_min=opt('tools_xtool_score_power_min', base.score_power_min),
             score_power_max=opt('tools_xtool_score_power_max', base.score_power_max))
 
@@ -501,7 +509,7 @@ class ToolXTool(AppTool):
                 copper, holes, pours = self._keepout()
                 reg, warnings = Registration.suggest_inside(
                     poly, method, direction, size, copper=copper, holes=holes, pours=pours,
-                    gap=self.ui.gap_entry.get_value(), centre=centre)
+                    gap=self.ui.gap_entry.get_value(), centre=centre, nogo=self._nogo())
                 for w in warnings:
                     self.app.inform.emit('[WARNING_NOTCL] %s' % w)
         except ValueError as err:
@@ -518,6 +526,11 @@ class ToolXTool(AppTool):
             self.update_export_enabled()
             return
         self._write_marks(reg)
+        self._marks_bounds = tuple(bounds)
+        sp = reg.min_spacing()
+        if sp is not None:
+            self.app.inform.emit('%s: %.1f mm (%s-%s)' % (
+                _("Marks placed - smallest distance between marks"), sp[0], sp[1], sp[2]))
         self.draw_marks()
         self.update_export_enabled()
 
@@ -558,6 +571,38 @@ class ToolXTool(AppTool):
             result = (copper, drill_holes(drills), pours)
         except Exception as err:
             log.debug("ToolXTool._keepout() --> %s" % str(err))
+        self._keepout_cache[key] = result
+        return result
+
+    def _nogo(self, legends=True):
+        """No-go area for marks (mm): the selected silkscreen layers (with ``legends``) plus
+        every loaded courtyard / fab Gerber, each shape filled so a footprint outline blocks
+        the whole footprint. None when there is none."""
+        ui = self.ui
+        names = []
+        if legends:
+            names += [ui.top_legend_combo.currentText(), ui.bottom_legend_combo.currentText()]
+        names += [o.obj_options['name'] for o in self._objects('gerber')
+                  if _NOGO_LAYER.search(o.obj_options['name'])]
+        f = self.unit_factor
+        key = ('nogo',) + tuple(names) + (f,)
+        if key in self._keepout_cache:
+            return self._keepout_cache[key]
+        geoms = []
+        for n in names:
+            obj = self._obj_by_name(n, 'gerber')
+            if obj is None:
+                continue
+            g = obj.solid_geometry
+            if isinstance(g, (list, tuple)):
+                g = unary_union([x for x in g if x is not None and not x.is_empty])
+            if g is not None and not g.is_empty:
+                geoms.append(geom_to_mm(g, f))
+        try:
+            result = footprint_nogo(*geoms)
+        except Exception as err:
+            log.debug("ToolXTool._nogo() --> %s" % str(err))
+            result = None
         self._keepout_cache[key] = result
         return result
 
@@ -668,6 +713,7 @@ class ToolXTool(AppTool):
             bottom_mask=solid(gerber(ui.bottom_mask_combo)),
             top_paste=solid(gerber(ui.top_paste_combo)),
             bottom_paste=solid(gerber(ui.bottom_paste_combo)),
+            mark_nogo=self._nogo(legends=False),
             outline=self._outline_geometry(outline) if outline else None,
             drills=drills)
 
@@ -717,7 +763,7 @@ class ToolXTool(AppTool):
                 place = self.ui.mark_place_radio.get_value()
                 problems += reg.validate(info[1], size, copper=copper, holes=holes, pours=pours,
                                          require_inside=(place != 'outside') if has_outline else None,
-                                         gap=self.ui.gap_entry.get_value())
+                                         gap=self.ui.gap_entry.get_value(), nogo=self._nogo())
 
         exc = self._obj_by_name(self.ui.drills_combo.currentText(), 'excellon')
         if exc is not None:
@@ -744,8 +790,10 @@ class ToolXTool(AppTool):
             parts.append('<span style="color:%s">&#9888; %s</span>' % (_AMBER, m))
         if not errors and reg is not None:
             kind, v = reg.flip_axis()
-            parts.append('<span style="color:%s">&#10003; %d %s %s = %.2f mm</span>' % (
-                _GREEN, len(reg.marks), _("marks set - flip line"), kind, v))
+            sp = reg.min_spacing()
+            parts.append('<span style="color:%s">&#10003; %d %s %s = %.2f mm%s</span>' % (
+                _GREEN, len(reg.marks), _("marks set - flip line"), kind, v,
+                (' - %s %.1f mm' % (_("smallest spacing"), sp[0])) if sp else ''))
         self.ui.status_label.setText('<br>'.join(parts))
 
         ok = not errors
@@ -780,12 +828,18 @@ class ToolXTool(AppTool):
         f = self.unit_factor
         shapes.clear(update=True)
         tol = 0.01
-        for m in reg.marks:
-            ring, segs = mark_draw_shapes(m, tuple(size), f)
-            shapes.add(shape=ring, layer=0, tolerance=tol, color='#FF00FFFF', face_color='#FF00FFAF',
-                       visible=True)
+        for name, m in reg.named():
+            burn, segs = mark_draw_shapes(m, tuple(size), f)
+            # hole disc + keep-out annulus (burned); the copper ring between them shows through
+            for poly in burn:
+                shapes.add(shape=poly, layer=0, tolerance=tol, color='#FF00FFFF',
+                           face_color='#FF00FFAF', visible=True)
             for seg in segs:
                 shapes.add(shape=seg, layer=0, tolerance=tol, color='#FFD700FF', visible=True)
+            # its letter (canvas only, never in the laser files)
+            for poly in mark_label_shapes(name, m, size.outer, reg.rotation_centre(), f):
+                shapes.add(shape=poly, layer=0, tolerance=tol, color='#FFD700FF',
+                           face_color='#FFD700FF', visible=True)
 
         kind, v = reg.flip_axis()
         xs = [m.x for m in reg.marks]
@@ -950,6 +1004,17 @@ class ToolXTool(AppTool):
     def collect_export_job(self):
         """Read everything the export needs from the UI into plain data (GUI thread only).
         Raises ValueError with a user message on blocking problems."""
+        # the caches are keyed by layer name, so a moved board would still read its old place
+        self._board_cache.clear()
+        self._keepout_cache.clear()
+        # automatic placement follows the board when it moved (Move to Origin, offset)
+        # since the marks were placed
+        if self.ui.mark_place_radio.get_value() != 'manual':
+            info = self._board_info()
+            placed_on = getattr(self, '_marks_bounds', None)
+            if info is not None and placed_on is not None and \
+                    any(abs(a - b) > 1e-6 for a, b in zip(info[0], placed_on)):
+                self.on_suggest_marks()
         problems, reg = self.collect_problems()
         errors = [m for sev, m in problems if sev == 'error']
         if errors:
@@ -1054,6 +1119,11 @@ class ToolXTool(AppTool):
 
     @staticmethod
     def _write_text(path, text):
+        """Write a text file, or ``bytes`` as they are (the PDF laser sheet)."""
+        if isinstance(text, (bytes, bytearray)):
+            with open(path, 'wb') as fh:
+                fh.write(text)
+            return
         with open(path, 'w', encoding='utf-8', newline='\n') as fh:
             fh.write(text)
 

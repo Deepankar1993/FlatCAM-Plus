@@ -72,7 +72,7 @@ def svg_has_mark_at(svg, board_xy, frame, tol=0.01):
 
 def test_single_sided_file_set():
     r = build_job(INPUT_TOP_ONLY, XToolSettings(), REG, '8.998.13')
-    assert set(r.files) == {'demo_F_Cu_laser.svg', 'demo_job.txt'}
+    assert set(r.files) == {'demo_F_Cu_laser.svg', 'demo_job.txt', 'demo_laser_sheet.pdf'}
 
 
 def test_double_sided_bottom_is_mirrored_with_marks():
@@ -120,7 +120,8 @@ def test_svg_frame_is_board_outline():
 def test_files_named_by_kicad_layer_with_mirror_state_in_notes():
     r = build_job(INPUT_DOUBLE_WITH_LEGENDS, XToolSettings(), REG, 'v')
     assert set(r.files) == {'demo_F_Cu_laser.svg', 'demo_B_Cu_laser.svg', 'demo_job.txt',
-                            'demo_F_Silkscreen_legend.svg', 'demo_B_Silkscreen_legend.svg'}
+                            'demo_F_Silkscreen_legend.svg', 'demo_B_Silkscreen_legend.svg',
+                            'demo_laser_sheet.pdf'}
     t = r.files['demo_job.txt']
     assert 'demo_F_Cu_laser.svg: layer F_Cu, not mirrored' in t
     assert 'demo_B_Cu_laser.svg: layer B_Cu, MIRRORED' in t
@@ -132,7 +133,8 @@ def test_notes_laser_settings_and_colours():
     t = build_job(INPUT_TOP_ONLY, XToolSettings(), REG, 'v').files['demo_job.txt']
     assert '____' not in t and '#FFFF00' not in t and 'crosshair' not in t.lower()
     assert 'Engrave (fill): speed 600 mm/s, power 90 %' in t
-    assert 'Score (line): speed 590 mm/s, power 85-90 %' in t
+    assert 'Score (line): speed 300 mm/s, power 85-90 %' in t
+    assert 'legend -> Print with the inkjet module' in t
     assert 'Minimum power: test 40 / 50 / 60 %' in t and 'corner' in t
     assert 'outline -> ignore' in t and 'cut guide' in t
     assert 'Kerf offset: 0.02 mm' in t
@@ -142,6 +144,26 @@ def test_notes_laser_settings_and_colours():
                       score_power_max=88)
     t = build_job(INPUT_TOP_ONLY, s, REG, 'v').files['demo_job.txt']
     assert 'speed 500 mm/s, power 80 %' in t and 'speed 400 mm/s, power 88 %' in t
+
+
+def test_laser_sheet_pdf():
+    import zlib
+    r = build_job(INPUT_DOUBLE_WITH_LEGENDS, XToolSettings(), REG, 'v')
+    pdf = r.files['demo_laser_sheet.pdf']
+    assert isinstance(pdf, bytes) and pdf.startswith(b'%PDF-1.4') and pdf.rstrip().endswith(b'%%EOF')
+    # the cross-reference table points at every object
+    xref = int(pdf.rsplit(b'startxref', 1)[1].split()[0])
+    assert pdf[xref:xref + 4] == b'xref'
+    text = b''.join(zlib.decompress(s.split(b'stream\n', 1)[1].rsplit(b'\nendstream', 1)[0])
+                    for s in pdf.split(b' obj\n')[1:] if b'/FlateDecode' in s[:80])
+    for needle in (b'demo - xTool M2 laser sheet', b'Score \\(line\\)', b'300 mm/s',
+                   b'600 mm/s', b'Print \\(inkjet', b'#FF8000', b'G-code \\(from A\\)', b'Order of work',
+                   b'demo_B_Cu_laser.svg', b'already mirrored'):
+        assert needle in text, needle
+    assert 'demo_laser_sheet.pdf' in job_files_for('demo', True, True, True)
+    # an older, too fast score speed is flagged
+    assert any('300 mm/s' in w for w in build_job(INPUT_TOP_ONLY, XToolSettings(score_speed=590),
+                                                   REG, 'v').warnings)
 
 
 def svg_has_circle_near(svg, x_svg, op='op-mask-open', r=0.9, tol=0.02):
@@ -330,7 +352,7 @@ def test_bottom_marks_all_modes():
     cases = [('eye', 'lr', [(5, 5), (65, 45), (5, 45), (65, 20)]),
              ('eye', 'tb', [(5, 5), (65, 45), (5, 45), (65, 20)]),
              ('pin', 'lr', [(35, 5), (35, 45), (5, 45), (65, 20)]),
-             ('pin', 'tb', [(5, 25), (65, 25), (5, 45), (60, 5)])]
+             ('pin', 'tb', [(5, 25), (65, 25), (25, 46), (50, 4)])]
     for method, d, pts in cases:
         reg = Registration(pts, method, d)
         r = build_job(INPUT_DOUBLE, XToolSettings(), reg, 'v')

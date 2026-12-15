@@ -71,14 +71,16 @@ class ToolsXToolPrefGroupUI(OptionsGroupUI):
         # Laser power / speed written into job.txt
         for attr, text, tip, lo, hi, step in (
                 ('engrave_speed', _("Engrave speed"),
-                 _("xTool Studio engrave speed for pad rings, the edge band and mark rings, in mm/s."),
-                 1.0, 10000.0, 10.0),
+                 _("xTool Studio engrave speed for pad rings, the edge band and mark rings, in mm/s.\n"
+                   "The M2 10 W module engraves at up to 600 mm/s."),
+                 1.0, 600.0, 10.0),
                 ('engrave_power', _("Engrave power"),
                  _("xTool Studio engrave power for pad rings, the edge band and mark rings, in %."),
                  0.0, 100.0, 1.0),
                 ('score_speed', _("Score speed"),
-                 _("xTool Studio score speed for the trace isolation lines, in mm/s."),
-                 1.0, 10000.0, 10.0),
+                 _("xTool Studio score speed for the trace isolation lines, in mm/s.\n"
+                   "The M2 10 W module scores at up to 300 mm/s."),
+                 1.0, 300.0, 10.0),
                 ('score_power_min', _("Score power from"),
                  _("Lower end of the score power range written into job.txt, in %."),
                  0.0, 100.0, 1.0),

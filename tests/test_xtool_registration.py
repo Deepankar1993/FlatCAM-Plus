@@ -229,6 +229,62 @@ def test_suggest_inside_pin_uses_flip_line():
     assert len(reg.marks) == 4 and reg.validate(board, SIZE, copper=copper, gap=0.25) == []
 
 
+def test_footprint_outline_blocks_whole_footprint():
+    from xtool_core.registration import footprint_nogo
+    outline = box(20, 10, 50, 40).exterior.buffer(0.075)       # a silkscreen rectangle
+    nogo = footprint_nogo(outline)
+    assert nogo.contains(Point(35, 25))                         # inside counts, not just the line
+    assert footprint_nogo(None) is None
+    board = box(0, 0, 70, 50)
+    reg, _w = Registration.suggest_inside(board, 'eye', 'lr', SIZE, nogo=nogo)
+    for m in reg.marks:
+        assert Point(m).buffer(SIZE.outer).disjoint(nogo), m
+    # a mark placed on it by hand is flagged
+    man = Registration([(35, 25), (65, 45), (5, 45)], 'eye', 'lr', (35, 25))
+    assert any('footprint' in w for w in _warnings(man.validate(board, SIZE, nogo=nogo)))
+
+
+def test_inside_marks_one_per_quarter_near_the_corners():
+    board = box(0, 0, 100, 60)
+    reg, _w = Registration.suggest_inside(board, 'eye', 'lr', SIZE)
+    a, b, c, d = reg.marks
+    edge = SIZE.outer + 1.0                                     # nearest a mark may come
+    assert a.x < 50 and a.y < 30 and b.x > 50 and b.y > 30      # A lower-left, B upper-right
+    assert c.x < 50 and c.y > 30 and d.x > 50 and d.y < 30      # C upper-left, D lower-right
+    for m, (cx, cy) in zip((a, b, c), ((0, 0), (100, 60), (0, 60))):
+        assert math.hypot(m.x - cx, m.y - cy) < edge * math.sqrt(2) + 0.2, m   # in its corner
+    assert reg.symmetry(symmetry_tolerance(SIZE)) == []          # D moved just enough
+    sp = reg.min_spacing()
+    assert sp[0] >= 30 and not any('apart' in w for w in _warnings(reg.validate(board, SIZE)))
+
+
+def test_close_marks_warn_with_smallest_spacing():
+    reg = Registration([(5, 5), (65, 45), (12, 9)], 'eye', 'lr', (35, 25))
+    w = [m for m in _warnings(reg.validate(BOARD, SIZE)) if 'apart' in m]
+    # 70 x 50 board: shorter side 50 mm -> 42 % of it = 20.8 mm
+    assert w and 'A and C' in w[0] and '8.1 mm' in w[0] and '20.8 mm' in w[0], w
+    assert abs(reg.min_spacing()[0] - math.hypot(7, 4)) < 1e-9
+
+
+def test_spacing_rule_relaxed_on_small_boards():
+    from xtool_core.registration import min_mark_spread
+    assert min_mark_spread(100) == (50.0, 0.5)               # big board: half the side
+    assert min_mark_spread(60) == (30.0, 0.5)
+    assert min_mark_spread(30) == (7.5, 0.25)                # small board: a quarter
+    assert min_mark_spread(20) == (5.0, 0.25)
+    want, frac = min_mark_spread(36.5)
+    assert 10.5 < want < 11.2 and 0.25 < frac < 0.5
+    # the M2-Tests v3 case: a 38.6 x 36.5 mm board, closest marks 13.9 mm apart -> no warning
+    small = box(0, 0, 38.6, 36.5)
+    reg = Registration([(36.72 - 16.44, 2.22), (16.05 - 14, 34.38), (36.72 - 2.5, 34.38),
+                        (35.8 - 2.5, 20.47)], 'eye', 'lr', (19.3, 18.25))
+    assert reg.min_spacing()[0] > 13.5
+    assert not any('apart' in w for w in _warnings(reg.validate(small, SIZE)))
+    # two marks squeezed together still warn
+    tight = Registration([(5, 5), (33, 31), (9, 6)], 'eye', 'lr', (19.3, 18.25))
+    assert any('apart' in w for w in _warnings(tight.validate(small, SIZE)))
+
+
 # ------------------------------------------------------------------ alignment through the SVGs
 _FLASH = {'solid': Point(30, 25).buffer(0.8), 'follow': Point(30, 25)}
 _LS = LineString([(30, 25), (45, 30)])

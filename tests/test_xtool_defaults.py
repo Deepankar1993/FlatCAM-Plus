@@ -18,7 +18,7 @@ EXPECTED = {
     "tools_xtool_kerf": 0.02,
     "tools_xtool_engrave_speed": 600.0,
     "tools_xtool_engrave_power": 90.0,
-    "tools_xtool_score_speed": 590.0,
+    "tools_xtool_score_speed": 300.0,
     "tools_xtool_score_power_min": 85.0,
     "tools_xtool_score_power_max": 90.0,
     "tools_xtool_margin": 3.0,
