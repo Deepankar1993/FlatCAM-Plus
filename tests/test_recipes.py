@@ -185,6 +185,20 @@ def test_recipe_without_cut_z_keeps_cutout_depth():
     assert cncs[0].params["z_cut"] == -0.05 and cncs[1].params["z_cut"] == plan_depth
 
 
+def test_imported_values_with_tcl_specials_are_refused():
+    from appAutomation import job_model as jm
+    base = rc.get_builtin(rc.KIND_MILL).to_dict()
+    for bad in ("GRBL_11; exit", "x[exit]", "$env(PATH)", "a}b", "x\\y", ["list"]):
+        try:
+            rc.Recipe.from_dict(dict(base, settings={jm.CNCJOB: {"pp": bad}}))
+        except ValueError:
+            continue
+        raise AssertionError("accepted %r" % (bad,))
+    ok = rc.Recipe.from_dict(dict(base, settings={jm.CNCJOB: {"pp": "GRBL_11", "z_cut": -0.1},
+                                                  jm.NCC: {"tooldia": "1.0, 0.5"}}))
+    assert ok.settings[jm.CNCJOB]["pp"] == "GRBL_11"
+
+
 def _run_all():
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0

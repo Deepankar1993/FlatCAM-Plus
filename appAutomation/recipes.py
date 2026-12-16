@@ -14,6 +14,7 @@ Recipes live in one JSON file (``recipes.json`` in the user's FlatCAM folder). A
 starting points are always listed; a user recipe with the same name replaces the built-in one.
 """
 import copy
+import re
 import json
 import os
 
@@ -39,6 +40,19 @@ LASER_KEYS = ("line_width", "step", "gap", "kerf", "engrave_speed", "engrave_pow
 LENGTH_KEYS = {"dia", "z_cut", "z_move", "feedrate", "feedrate_z", "drillz", "travelz",
                "margin", "gapsize", "cut_z", "tooldia"}
 MM_PER_IN = 25.4
+
+
+_PLAIN = re.compile(r"^[A-Za-z0-9_.,+\- ]*$")
+
+
+def _plain(recipe, key, value):
+    """A recipe value as stored: a number, or a plain word / number list (no Tcl specials).
+    The job compiler quotes values too; this refuses an odd imported file up front."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise ValueError("recipe '%s': bad value for %s" % (recipe, key))
+    if isinstance(value, str) and not _PLAIN.match(value):
+        raise ValueError("recipe '%s': %s may only hold letters, digits and . , + - _" % (recipe, key))
+    return value
 
 
 class Recipe:
@@ -79,7 +93,7 @@ class Recipe:
             for st, keys in MILL_KEYS.items():
                 vals = settings.get(st)
                 if isinstance(vals, dict):
-                    clean[st] = {k: vals[k] for k in keys if k in vals}
+                    clean[st] = {k: _plain(d["name"], k, vals[k]) for k in keys if k in vals}
         return cls(d["name"].strip(), kind, d.get("machine", ""), d.get("material", ""),
                    d.get("notes", ""), clean)
 
