@@ -55,3 +55,4 @@ from appPlugins.ToolJobAutomation import ToolJobAutomation
 from appPlugins.ToolXTool import ToolXTool
 from appPlugins.ToolBoardToJob import ToolBoardToJob
 from appPlugins.ToolToolpathPreview import ToolToolpathPreview
+from appPlugins.ToolBoardPanel import ToolBoardPanel

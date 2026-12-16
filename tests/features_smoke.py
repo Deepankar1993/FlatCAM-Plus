@@ -417,6 +417,69 @@ def check_toolpath_preview(app_qt, fc, tmp):
            str(ui.width_entry.get_value()))
 
 
+def check_board_panel(app_qt, fc, tmp):
+    bp = fc.board_panel_tool
+    bp.run()
+    settle(app_qt)
+    ui = bp.ui
+    record("panel_opens", fc.ui.plugin_scroll_area.widget() is bp, "")
+    a = bp.add_board(["brd-F_Cu.gbr", "brd-Edge_Cuts.gbr", "brd-PTH.drl"], copies=2)
+    b = bp.add_board(["brd-F_Cu_2.gbr", "brd-Edge_Cuts_2.gbr"], copies=1)
+    ok = (a is not None and b is not None and a["roles"]["brd-PTH.drl"] == "drills"
+          and b["roles"]["brd-F_Cu_2.gbr"] == "top_copper" and ui.table.rowCount() == 2)
+    w = a["bounds"][2] - a["bounds"][0] if a else 0
+    record("panel_boards_added", ok and abs(w - 40.2) < 0.01, "board %.2f mm wide, roles %s" % (
+        w, a and a["roles"]))
+
+    ui.width_entry.set_value(120)
+    ui.height_entry.set_value(100)
+    ui.margin_entry.set_value(5)
+    ui.spacing_entry.set_value(3)
+    before = set(fc.collection.get_names())
+    hb = Heartbeat()
+    hb.start()
+    bp.on_make()
+    wait_for(app_qt, lambda: bp.result is not None, timeout=120)
+    wait_for(app_qt, lambda: {"panel-F_Cu", "panel-Edge_Cuts", "panel-PTH"} <= set(fc.collection.get_names()),
+             timeout=60)
+    gap = hb.stop()
+    made = sorted(set(fc.collection.get_names()) - before)
+    record("panel_made", bp.result and bp.result["ok"] and made == ["panel-Edge_Cuts", "panel-F_Cu", "panel-PTH"],
+           "%s | %s" % (made, (bp.result or {}).get("message")))
+    drl = fc.collection.get_by_name("panel-PTH")
+    n_drills = sum(len(t.get("drills", [])) for t in drl.tools.values()) if drl else -1
+    record("panel_drills_copied", n_drills == 4, "%d drills (2 copies x 2)" % n_drills)
+    inside = True
+    for n in ("panel-F_Cu", "panel-Edge_Cuts", "panel-PTH"):
+        o = fc.collection.get_by_name(n)
+        bx = o.bounds() if o else (-1, -1, 999, 999)
+        inside = inside and bx[0] >= 5 - 1e-6 and bx[1] >= 5 - 1e-6 and bx[2] <= 115 + 1e-6 and bx[3] <= 95 + 1e-6
+    outline = fc.collection.get_by_name("panel-Edge_Cuts")
+    from shapely.ops import unary_union
+    parts = len(getattr(unary_union(outline.solid_geometry), "geoms", [1])) if outline else 0
+    record("panel_inside_blank", inside and parts == 3, "3 outlines, all within the margin: %d parts" % parts)
+    record("panel_window_responsive", gap < 1000, "longest freeze %.0f ms" % gap)
+
+    # the panel is a normal board: it isolates and drills
+    try:
+        fc.shell.tcl.eval("isolate panel-F_Cu -dia 0.2 -outname panel_iso")
+        fc.shell.tcl.eval("drillcncjob panel-PTH -drilled_dias all -drillz -1.7 -travelz 2 -feedrate_z 60 "
+                          "-spindlespeed 10000 -outname panel_drill_cnc")
+    except Exception as e:
+        ERRORS.append("panel tcl: %s" % e)
+    wait_for(app_qt, lambda: fc.collection.get_by_name("panel_iso") is not None
+             and fc.collection.get_by_name("panel_drill_cnc") is not None, timeout=60)
+    iso = fc.collection.get_by_name("panel_iso")
+    record("panel_isolates_and_drills", iso is not None and fc.collection.get_by_name("panel_drill_cnc") is not None,
+           str([n for n in fc.collection.get_names() if n.startswith("panel")]))
+
+    bp._read_copies()
+    ui.table.cellWidget(0, 2).setValue(10)
+    bp.on_arrange()
+    record("panel_too_many_reported", "Do not fit" in ui.status_label.text() and "brd (2)" in ui.status_label.text(),
+           ui.status_label.text())
+
+
 def run_tests(app_qt, fc, tmp):
     for name, text in (("sq.gbr", SQUARE_GBR), ("pads.gbr", PAD_GBR)):
         p = os.path.join(tmp, name)
@@ -430,6 +493,7 @@ def run_tests(app_qt, fc, tmp):
     check_recipes(app_qt, fc, tmp)
     check_board_to_job(app_qt, fc, tmp)
     check_toolpath_preview(app_qt, fc, tmp)
+    check_board_panel(app_qt, fc, tmp)
     record("no_exceptions", not ERRORS, "; ".join(ERRORS[:3]))
 
 

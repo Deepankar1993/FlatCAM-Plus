@@ -1049,6 +1049,7 @@ class App(QtCore.QObject):
         self.xtool_tool = None
         self.board_to_job_tool = None
         self.toolpath_preview_tool = None
+        self.board_panel_tool = None
         self.paste_tool = None
         self.calculator_tool = None
         self.job_automation_tool = None
@@ -1751,6 +1752,10 @@ class App(QtCore.QObject):
         self.toolpath_preview_tool.install(icon=QtGui.QIcon(self.resource_location + '/preview32.png'),
                                            pos=self.ui.menu_plugins, separator=False)
 
+        self.board_panel_tool = ToolBoardPanel(self)
+        self.board_panel_tool.install(icon=QtGui.QIcon(self.resource_location + '/panel32.png'),
+                                      pos=self.ui.menu_plugins, separator=False)
+
         self.sub_tool = ToolSub(self)
         self.sub_tool.install(icon=QtGui.QIcon(self.resource_location + '/sub32.png'),
                               pos=self.ui.menu_plugins, separator=True)
@@ -1863,6 +1868,7 @@ class App(QtCore.QObject):
             self.xtool_tool,
             self.board_to_job_tool,
             self.toolpath_preview_tool,
+            self.board_panel_tool,
             self.rules_tool,
             self.sub_tool,
             self.move_tool,

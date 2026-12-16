@@ -27,6 +27,7 @@ MODULES = [
     "test_recipes",
     "test_board_job",
     "test_toolpath",
+    "test_panel_layout",
 ]
 
 

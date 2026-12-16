@@ -8,6 +8,14 @@ CHANGELOG for FlatCAM Evo beta
 
 =================================================
 
+16.12.2026  (Board Panel: several boards on one blank)
+
+- New plugin Board Panel (Plugins menu). Select the Gerber and drill objects of a board in the project list and add it; add as many different boards as you like, each with its number of copies. Set the blank (width, height, margin from the edges, spacing between copies) and whether boards may be turned 90 degrees.
+- Arrange fits the copies on the blank (rows of copies, trying flat and turned rows and keeping whichever fits more), shows them on the canvas and says how many fit and how much of the blank is used; copies that do not fit are named.
+- Make the panel builds, on a worker thread, one object per layer with every copy in place: panel-F_Cu, panel-Edge_Cuts, panel-PTH ... (KiCad-style names, so xTool Job and the other plugins find them). Like layers of boards from different CAD tools are merged (F_Cu with .GTL, Edge_Cuts with .GKO ...). The panel isolates, drills and cuts out like any board.
+- On the 9-layer test board: 5 copies on a 200 x 150 mm blank made in 0.8 s, window never frozen more than 0.3 s.
+- New pure module appAutomation/panel_layout.py; tests/test_panel_layout.py (headless) and Board Panel checks in features_smoke.py.
+
 16.12.2026  (Toolpath Preview: run time, animated run, copper check)
 
 - New plugin Toolpath Preview (Plugins menu). Pick a CNC job: it reads the G-code on a worker thread and shows the estimated run time (cutting, rapid moves at your machine's rapid rate, dwells), lengths and plunges. Arcs (G2/G3 by I/J or R), inch and relative moves are understood; acceleration is not counted.

@@ -46,7 +46,8 @@ set FC_TEST_LEGACY=1 && .venv-build\Scripts\python.exe tests\legacy_dxf_smoke.py
   a mill recipe fills a Job Automation plan (and the plan runs), the plan saves back as a recipe, a laser
   recipe fills xTool Job and warns above the M2 limits; Board to Job makes the mill and the xTool job
   from a KiCad-style folder with the window never frozen over 1 s; Toolpath Preview estimates a job's
-  time, animates it smoothly and finds a too-narrow gap and a too-thin track. Prints `FEATURES SMOKE: PASS=n FAIL=n`.
+  time, animates it smoothly and finds a too-narrow gap and a too-thin track; Board Panel puts two
+  different boards on one blank and the panel isolates and drills. Prints `FEATURES SMOKE: PASS=n FAIL=n`.
 
 Each script puts the repo root on `sys.path` and `chdir`s to it, so it can be launched
 from anywhere, and exits via `os._exit` so no "Save changes?" dialog appears.
