@@ -41,6 +41,9 @@ class ToolBoardToJob(AppTool):
         self._wait = None
         self._timer = None
         self._layers = {}
+        self._phase = None              # 'load' | 'mill' | 'laser' while a run is under way
+        self._laser_hooked = False
+        self._loaded_from = {}          # object name -> (path, mtime) of the files this plugin loaded
         self.result = None      # the last run: {'ok': bool, 'message': str, 'files': [...]}
         self.build_panel()
         self.mark_ui_built()
@@ -119,9 +122,24 @@ class ToolBoardToJob(AppTool):
             self.app.inform.emit('[%s] %s' % (level, text))
 
     def _finish(self, ok, message, files=()):
+        self._phase = None
+        self._unhook_laser()
         self.result = {'ok': ok, 'message': message, 'files': list(files)}
         self._set_busy(False)
         self._status(message, 'success' if ok else 'ERROR_NOTCL')
+
+    def _abort(self, message):
+        if self._timer is not None:
+            self._timer.stop()
+        self._finish(False, message)
+
+    def _safely(self, fn, *args):
+        """Run a step of the job; an unexpected error ends the run instead of leaving it busy."""
+        try:
+            fn(*args)
+        except Exception as e:
+            log.exception("ToolBoardToJob: %s" % fn.__name__)
+            self._abort('%s: %s' % (_("Board to Job failed"), e))
 
     # ------------------------------------------------------------------ go
     def on_go(self):
@@ -135,6 +153,14 @@ class ToolBoardToJob(AppTool):
         if not out:
             self._status(_("Choose an output folder (or a board folder)."), 'ERROR_NOTCL')
             return
+        if not os.path.isabs(os.path.expanduser(out)):
+            # like xTool Job: a relative folder is relative to the saved project
+            if not self.app.project_filename:
+                self._status(_('"%s" is relative to the project folder: save the project first, '
+                               'or enter a full path.') % out, 'ERROR_NOTCL')
+                return
+            from appPlugins.xtool_core.job import resolve_out_dir
+            out = resolve_out_dir(out, self.app.project_filename)
         if folder and not os.path.isdir(folder):
             self._status(_("The board folder does not exist."), 'ERROR_NOTCL')
             return
@@ -144,15 +170,19 @@ class ToolBoardToJob(AppTool):
         self._stop = False
         self._set_busy(True)
         if folder:
-            self._load_folder(folder)
+            self._safely(self._load_folder, folder)
         else:
-            self._layers_ready(self._loaded_names('gerber'), self._loaded_names('excellon'))
+            self._safely(self._layers_ready, self._loaded_names('gerber'), self._loaded_names('excellon'))
 
     def on_stop(self):
-        self._stop = True
-        if self._timer is not None and self._timer.isActive():
-            self._timer.stop()
-            self._finish(False, _("Stopped."))
+        if not self._busy:
+            return
+        if self._phase == 'mill':
+            self._stop = True           # the runner stops before the next step
+        elif self._phase == 'laser':
+            self._status(_("The xTool export cannot be stopped; it finishes on its own."))
+        else:
+            self._abort(_("Stopped."))
 
     def _loaded_names(self, kind):
         return [o.obj_options['name'] for o in self.app.collection.get_list() if o.kind == kind]
@@ -168,19 +198,28 @@ class ToolBoardToJob(AppTool):
             self._run['bottom'] = bj.find_layers([os.path.basename(p) for p in gerbers], [])['bottom_copper']
             gerbers, drills = bj.files_needed(bj.MILL, gerbers, drills)
         existing = set(self.app.collection.get_names())
-        wanted = {'gerber': [os.path.basename(p) for p in gerbers],
-                  'excellon': [os.path.basename(p) for p in drills]}
+        wanted = {'gerber': [], 'excellon': []}
         for kind, paths in (('gerber', gerbers), ('excellon', drills)):
             opener = self.app.f_handlers.open_gerber if kind == 'gerber' else self.app.f_handlers.open_excellon
             for path in paths:
-                if os.path.basename(path) not in existing:
-                    self.app.worker_task.emit({'fcn': opener, 'params': [path, os.path.basename(path)]})
+                key = (os.path.abspath(path), os.path.getmtime(path))
+                name = os.path.basename(path)
+                if name in existing and self._loaded_from.get(name) == key:
+                    wanted[kind].append(name)       # this very file is loaded already
+                    continue
+                # an object of that name from another board (or an older file): load a fresh copy
+                name = _free_name(name, existing)
+                existing.add(name)
+                self._loaded_from[name] = key
+                wanted[kind].append(name)
+                self.app.worker_task.emit({'fcn': opener, 'params': [path, name]})
+        self._phase = 'load'
         self._wait = {'wanted': wanted, 'ticks': 0}
         self._status(_("Loading %d board files ...") % (len(gerbers) + len(drills)))
         if self._timer is None:
             self._timer = QtCore.QTimer(self)
             self._timer.setInterval(250)
-            self._timer.timeout.connect(self._on_load_tick)
+            self._timer.timeout.connect(lambda: self._safely(self._on_load_tick))
         self._timer.start()
 
     def _on_load_tick(self):
@@ -234,12 +273,14 @@ class ToolBoardToJob(AppTool):
         if not getattr(self.app, 'shell', None) or not getattr(self.app.shell, 'tcl', None):
             self._finish(False, _("Tcl shell is not initialized."))
             return
+        job = job_model.with_unique_outputs(job, self.app.collection.get_names())
         try:
             lines = compile_job_lines(job)
         except CompileError as e:
             self._finish(False, '%s: %s' % (_("Compile error"), e))
             return
         self._status(_("Milling job: running %d steps ...") % len(lines))
+        self._phase = 'mill'
         failed = []
         before = set(self.app.collection.get_names())
 
@@ -296,14 +337,23 @@ class ToolBoardToJob(AppTool):
             xt.apply_recipe(self._run['recipe'])
         xt.ui.out_dir_entry.set_value(self._run['out'])
         self._status(_("Laser job: exporting the xTool job ..."))
+        self._phase = 'laser'
+        self.ui.stop_btn.setEnabled(False)      # the export cannot be interrupted
+        self._unhook_laser()
         xt.export_done_sig.connect(self._on_laser_done)
-        xt.on_export()
+        self._laser_hooked = True
+        xt.on_export()          # raising: _safely ends the run and _finish unhooks
+
+    def _unhook_laser(self):
+        if self._laser_hooked:
+            self._laser_hooked = False
+            try:
+                self.app.xtool_tool.export_done_sig.disconnect(self._on_laser_done)
+            except (TypeError, RuntimeError):
+                pass
 
     def _on_laser_done(self, res):
-        try:
-            self.app.xtool_tool.export_done_sig.disconnect(self._on_laser_done)
-        except TypeError:
-            pass
+        self._unhook_laser()
         if 'error' in res:
             self._finish(False, '%s: %s' % (_("The xTool export failed"), res['error']))
         elif res.get('cnc_error'):
@@ -311,6 +361,17 @@ class ToolBoardToJob(AppTool):
         else:
             self._finish(True, _("xTool job written to %s (%d files)") % (res['folder'], len(res['files'])),
                          res['files'])
+
+
+def _free_name(name, taken):
+    """``name``, or 'stem_2.ext', 'stem_3.ext' ... when an object already has it."""
+    if name not in taken:
+        return name
+    stem, ext = os.path.splitext(name)
+    n = 2
+    while '%s_%d%s' % (stem, n, ext) in taken:
+        n += 1
+    return '%s_%d%s' % (stem, n, ext)
 
 
 class BoardToJobUI:

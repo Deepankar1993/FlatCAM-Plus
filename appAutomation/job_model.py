@@ -311,3 +311,28 @@ def _as_float(v):
         return float(v)
     except (TypeError, ValueError):
         return None
+
+
+def with_unique_outputs(job, taken):
+    """A copy of ``job`` whose output names are not in ``taken`` (the project's object names).
+    FlatCAM renames a new object whose name exists (``x`` -> ``x_1``), and a later step that
+    reads ``x`` would then use the OLD object; so outputs get free names first and every later
+    step that reads one is pointed at its new name."""
+    job = Job.from_dict(job.to_dict())
+    taken = set(taken)
+    renamed = {}
+    for step in job.steps:
+        src = step.params.get("name")
+        if src in renamed:
+            step.params["name"] = renamed[src]
+        out = step.params.get("outname")
+        if out and out in taken:
+            n, new = 1, out
+            while new in taken:
+                new = "%s_%d" % (out, n)
+                n += 1
+            renamed[out] = new
+            step.params["outname"] = new
+        if step.params.get("outname"):
+            taken.add(step.params["outname"])
+    return job

@@ -14,6 +14,8 @@ CHANGELOG for FlatCAM Evo beta
 - Mill: loads only the top copper, outline and drill files and writes isolation, drilling and cutout G-code with the recipe's values (one-sided; a bottom copper layer is reported as not milled). Only the objects the job made are drawn afterwards, on worker threads.
 - Laser: fills xTool Job with the folder's layers and the laser recipe and runs its export (SVGs, job.txt, laser sheet PDF, drilling/outline files). xTool Job reports the end of every export (export_done_sig).
 - On the 9-layer test board: milling job 2.6-3.2 s with the window never frozen longer than about 0.36 s; xTool job about 11 s, the longest freezes (about 0.6 s) while its 9 layers load.
+- Running a plan again (Board to Job or Job Automation) no longer reuses the first run's objects: FlatCAM renames a new object whose name exists (x -> x_1) and the next step used to read the old x; the run's outputs now get free names first and the later steps follow them. A folder's files are reused only when this very file is loaded already; another board's file of the same name is loaded as name_2.
+- Board to Job: a relative output folder is relative to the saved project (as in xTool Job); an unexpected error ends the run instead of leaving the button disabled; Stop is off while the xTool export (which cannot be interrupted) runs.
 - New tests: tests/test_board_job.py (headless); features_smoke.py checks both machines, the layers found and the window staying responsive.
 
 16.12.2026  (saved recipes per machine and material)

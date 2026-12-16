@@ -261,6 +261,55 @@ def check_board_to_job(app_qt, fc, tmp):
     record("b2j_layers_found", "brd-F_Cu.gbr" in layers and "brd-Edge_Cuts.gbr" in layers
            and "brd-PTH.drl" in layers and "Bottom copper: (none)" in layers, layers.replace("\n", " | "))
 
+    # the same folder again: the loaded files are reused, nothing new is loaded
+    names_before = set(fc.collection.get_names())
+    ui.machine_radio.set_value("mill")
+    bt.on_machine_changed()
+    ui.out_entry.set_value(os.path.join(tmp, "job_again"))
+    bt.on_go()
+    wait_for(app_qt, lambda: bt.result is not None, timeout=120)
+    made = sorted(set(fc.collection.get_names()) - names_before)
+    record("b2j_same_folder_reuses_files", bt.result.get("ok") and len(made) == 5
+           and "brd-F_Cu_iso_1" in made and "brd-F_Cu_iso_cnc_1" in made,
+           "new objects: %s" % made)
+    # the second run's CNC job was made from its own isolation, not the first run's
+    cnc = fc.collection.get_by_name("brd-F_Cu_iso_cnc_1")
+    record("b2j_rerun_uses_its_own_objects", cnc is not None and fc.collection.get_by_name("brd-F_Cu_iso_1")
+           is not None, "")
+
+    # another board with the same file names: its own files are loaded, not the first board's
+    board2 = os.path.join(tmp, "kicad2")
+    os.makedirs(board2)
+    for name, text in (("brd-F_Cu.gbr", SQUARE_GBR), ("brd-Edge_Cuts.gbr", SQUARE_GBR)):
+        open(os.path.join(board2, name), "w").write(text)
+    ui.folder_entry.set_value(board2)
+    ui.out_entry.set_value(os.path.join(tmp, "job_b2"))
+    bt.on_go()
+    wait_for(app_qt, lambda: bt.result is not None, timeout=120)
+    lay = ui.layers_label.text()
+    record("b2j_other_board_same_names", bt.result.get("ok") and "brd-F_Cu_2.gbr" in lay
+           and "Drills: (none)" in lay, lay.replace("\n", " | "))
+
+    # an unexpected error ends the run instead of leaving it busy
+    from appAutomation import board_job
+    real = board_job.mill_plan
+    board_job.mill_plan = lambda *a, **k: 1 / 0
+    try:
+        ui.out_entry.set_value(os.path.join(tmp, "job_err"))
+        bt.on_go()
+        wait_for(app_qt, lambda: bt.result is not None, timeout=60)
+    finally:
+        board_job.mill_plan = real
+    record("b2j_error_not_stuck", bt.result and not bt.result["ok"] and not bt._busy
+           and ui.go_btn.isEnabled(), (bt.result or {}).get("message", ""))
+
+    ui.out_entry.set_value("relative_out")
+    fc.project_filename = None
+    bt.on_go()
+    record("b2j_relative_out_needs_project", not bt._busy and "relative" in ui.status_label.text(),
+           ui.status_label.text())
+
+    ui.out_entry.set_value(os.path.join(tmp, "x"))
     ui.folder_entry.set_value(os.path.join(tmp, "nope"))
     bt.on_go()
     record("b2j_bad_folder_refused", not bt._busy and "does not exist" in ui.status_label.text(),

@@ -679,7 +679,8 @@ class ToolJobAutomation(AppTool):
             self.app.inform.emit('[ERROR_NOTCL] %s' % _("Tcl shell is not initialized."))
             return
         try:
-            lines = compile_job_lines(self.job)
+            # outputs of an earlier run keep their objects: this run's get free names
+            lines = compile_job_lines(job_model.with_unique_outputs(self.job, self.app.collection.get_names()))
         except CompileError as e:
             self.app.inform.emit('[ERROR_NOTCL] %s: %s' % (_("Compile error"), str(e)))
             return
