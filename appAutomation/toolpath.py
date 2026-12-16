@@ -22,21 +22,21 @@ ARC_STEP = math.radians(10)
 
 
 class Move:
-    __slots__ = ("x0", "y0", "z0", "x1", "y1", "z1", "rapid", "feed", "length")
+    __slots__ = ("x0", "y0", "z0", "x1", "y1", "z1", "rapid", "feed", "length", "dwell")
 
-    def __init__(self, a, b, rapid, feed):
+    def __init__(self, a, b, rapid, feed, dwell=0.0):
         self.x0, self.y0, self.z0 = a
         self.x1, self.y1, self.z1 = b
         self.rapid, self.feed = rapid, feed
         self.length = math.dist(a, b)
+        self.dwell = dwell          # a G4 pause: the tool stands still this many seconds
 
 
 class Toolpath:
-    """Moves in file units; ``inch`` tells which. ``dwells``: [(move index, seconds)]."""
+    """Moves in file units; ``inch`` tells which. A G4 pause is a Move of no length with ``dwell``."""
 
     def __init__(self):
         self.moves = []
-        self.dwells = []
         self.inch = False
         self.no_feed = 0        # cutting moves with no F seen yet (timed at the rapid rate)
         self._times = None
@@ -48,18 +48,14 @@ class Toolpath:
         if self._times is not None and self._rapid == rapid_mm_min:
             return self._times
         rapid = rapid_mm_min / MM_PER_IN if self.inch else rapid_mm_min
-        dwell_at = {}
-        for i, s in self.dwells:
-            dwell_at[i] = dwell_at.get(i, 0.0) + s
         t, out = 0.0, []
-        for i, m in enumerate(self.moves):
-            t += dwell_at.get(i, 0.0)
-            rate = rapid if (m.rapid or not m.feed) else m.feed
-            t += 60.0 * m.length / rate if rate > 0 else 0.0
+        for m in self.moves:
+            if m.dwell:
+                t += m.dwell
+            else:
+                rate = rapid if (m.rapid or not m.feed) else m.feed
+                t += 60.0 * m.length / rate if rate > 0 else 0.0
             out.append(t)
-        t += dwell_at.get(len(self.moves), 0.0)
-        if out:
-            out[-1] = t
         self._times, self._rapid = out, rapid_mm_min
         return out
 
@@ -67,10 +63,12 @@ class Toolpath:
         """{'total_s', 'cut_s', 'rapid_s', 'dwell_s', 'cut_mm', 'rapid_mm', 'plunges'}."""
         rapid = rapid_mm_min / MM_PER_IN if self.inch else rapid_mm_min
         f = MM_PER_IN if self.inch else 1.0
-        cut_s = rapid_s = cut_len = rapid_len = 0.0
+        cut_s = rapid_s = cut_len = rapid_len = dwell_s = 0.0
         plunges = 0
         for m in self.moves:
-            if m.rapid or not m.feed:
+            if m.dwell:
+                dwell_s += m.dwell
+            elif m.rapid or not m.feed:
                 rapid_len += m.length
                 rapid_s += 60.0 * m.length / rapid if rapid > 0 else 0.0
             else:
@@ -78,7 +76,6 @@ class Toolpath:
                 cut_s += 60.0 * m.length / m.feed
                 if m.z1 < m.z0 and m.x1 == m.x0 and m.y1 == m.y0:
                     plunges += 1
-        dwell_s = sum(s for _i, s in self.dwells)
         return {'total_s': cut_s + rapid_s + dwell_s, 'cut_s': cut_s, 'rapid_s': rapid_s,
                 'dwell_s': dwell_s, 'cut_mm': cut_len * f, 'rapid_mm': rapid_len * f, 'plunges': plunges}
 
@@ -124,9 +121,10 @@ def parse_gcode(text):
         if 'F' in vals:
             feed = vals['F']
         if 4 in gs:
-            tp.dwells.append((len(tp.moves), vals.get('P', 0.0)))
+            tp.moves.append(Move(tuple(pos), tuple(pos), True, None, dwell=vals.get('P', 0.0)))
             continue
-        if not any(a in vals for a in 'XYZ'):
+        full_circle = motion in (2, 3) and ('I' in vals or 'J' in vals)     # 'G2 I-5' alone: a whole circle
+        if not any(a in vals for a in 'XYZ') and not full_circle:
             continue
         target = list(pos)
         for n, a in enumerate('XYZ'):
@@ -162,7 +160,8 @@ def _arc(start, end, vals, cw):
         h = math.sqrt(max(r * r - d * d / 4, 0.0))
         mx, my = (x0 + x1) / 2, (y0 + y1) / 2
         # R > 0: the shorter arc; the centre side follows the direction
-        sgn = 1 if (cw ^ (r < 0)) else -1
+        # R > 0: the short arc, its centre right of the chord for G2 (left for G3); R < 0: the long one
+        sgn = -1 if (cw ^ (r < 0)) else 1
         cx, cy = mx - sgn * h * dy / d, my + sgn * h * dx / d
     a0 = math.atan2(y0 - cy, x0 - cx)
     a1 = math.atan2(y1 - cy, x1 - cx)
@@ -180,6 +179,27 @@ def _arc(start, end, vals, cw):
         pts.append([cx + radius * math.cos(a), cy + radius * math.sin(a), z])
     pts[-1] = list(end)
     return pts
+
+
+def cut_runs(tp):
+    """The cutting paths as separate polylines: [(first move, last move, [(x, y), ...])].
+    pts[0] is the first move's start and pts[k + 1] the end of move first + k, so a run drawn
+    up to move i is pts[:i - first + 1] plus the tool's position. Rapid moves split runs."""
+    runs, cur = [], None
+    for i, m in enumerate(tp.moves):
+        if m.rapid or m.dwell:
+            if cur is not None:
+                runs.append(cur)
+                cur = None
+            continue
+        if cur is None:
+            cur = [i, i, [(m.x0, m.y0)]]
+        cur[1] = i
+        cur[2].append((m.x1, m.y1))
+    if cur is not None:
+        runs.append(cur)
+    # plunges and lifts alone (drilling) draw nothing
+    return [tuple(r) for r in runs if any(p != r[2][0] for p in r[2])]
 
 
 def format_duration(seconds):

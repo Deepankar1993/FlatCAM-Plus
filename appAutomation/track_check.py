@@ -59,7 +59,7 @@ def narrow_gaps(polys, width, limit=500):
         gap = a.distance(b)
         if gap >= width:
             continue
-        if gap == 0:        # touching features are one copper area, not a gap
+        if gap <= width * 1e-4:     # touching (or a hair apart: number noise) is one copper area
             continue
         line = shortest_line(a, b)
         (x0, y0), (x1, y1) = line.coords[0], line.coords[-1]
@@ -72,7 +72,7 @@ def thin_tracks(polys, min_width, limit=500):
     """Copper narrower than ``min_width``: [(x, y, min_width)], one spot per thin piece."""
     if min_width <= 0:
         return []
-    r = min_width / 2.0
+    r = min_width / 2.0 * (1 - 1e-3)       # a track exactly min_width wide is not "narrower"
     spots = []
     for p in polys:
         # an opening (shrink then grow) keeps everything at least min_width wide

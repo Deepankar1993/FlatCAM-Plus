@@ -365,6 +365,33 @@ def check_toolpath_preview(app_qt, fc, tmp):
     if tp._timer.isActive():
         tp.on_play()
 
+    # a big job: 200 separate cutting paths, 50 000 moves; frames must stay cheap
+    from appAutomation import toolpath as tpm
+    lines = ["G21", "G90"]
+    for r in range(200):
+        lines += ["G0 Z2", "G0 X0 Y%.2f" % (r * 0.5), "G1 Z-0.1 F60"]
+        lines += ["G1 X%.3f Y%.3f F600" % (k * 0.2, r * 0.5 + (k % 2) * 0.1) for k in range(1, 250)]
+    big = tpm.parse_gcode("\n".join(lines))
+    tp.on_restart()
+    tp.tp, tp._runs = big, tpm.cut_runs(big)
+    tp._run_ends = [r[1] for r in tp._runs]
+    tp._t = 0.0
+    hb.start()
+    tp.on_play()
+    frames0, t0 = 0, time.perf_counter()
+    counter = {"n": 0}
+    tp._timer.timeout.connect(lambda: counter.__setitem__("n", counter["n"] + 1))
+    while time.perf_counter() - t0 < 3.0:
+        app_qt.processEvents()
+    gap = hb.stop()
+    if tp._timer.isActive():
+        tp.on_play()
+    fps = counter["n"] / 3.0
+    record("tp_big_job_smooth", gap < 300 and fps >= 10 and len(tp._run_keys) > 0,
+           "%d moves, %d paths: %.0f frames/s, longest freeze %.0f ms, %d paths drawn" % (
+               len(big.moves), len(tp._runs), fps, gap, len(tp._run_keys)))
+    tp.on_cnc_changed()
+
     ui.copper_combo.setCurrentText("near")
     ui.tool_radio.set_value("bit")
     ui.width_entry.set_value(0.2)

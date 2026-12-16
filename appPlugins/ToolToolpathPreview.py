@@ -3,6 +3,8 @@
 # and a copper check against the bit or laser beam.        #
 # MIT Licence                                              #
 # ##########################################################
+import bisect
+
 from PyQt6 import QtWidgets, QtCore
 from shapely.geometry import Point, LineString
 
@@ -24,7 +26,8 @@ if '_' not in builtins.__dict__:
 log = logging.getLogger('base')
 
 FRAME_MS = 50               # animation: 20 frames a second
-TRAIL_POINTS = 4000         # the drawn "done" path is thinned to at most this many points
+TRAIL_POINTS = 4000         # a drawn cutting path is thinned to about this many points
+TRAIL_COLOR = '#00C8FFFF'
 SPEEDS = (1, 5, 20, 100, 500)
 
 
@@ -46,6 +49,11 @@ class ToolToolpathPreview(AppTool):
         self._t = 0.0               # animation clock, seconds into the run
         self._drawn = False
         self._spots = []
+        self._runs = []             # tpm.cut_runs of the job: drawn one shape each, kept between frames
+        self._run_ends = []
+        self._run_keys = {}         # run index -> shape key on app.tool_shapes
+        self._live_keys = []        # redrawn every frame: the run being cut and the tool
+        self._spot_keys = []
         self._timer = QtCore.QTimer(self)
         self._timer.setInterval(FRAME_MS)
         self._timer.timeout.connect(self._on_frame)
@@ -92,6 +100,7 @@ class ToolToolpathPreview(AppTool):
     def set_tool_ui(self):
         if self.needs_ui_rebuild():
             self.build_panel()
+        self._clear_canvas()
         self.refresh_objects()
         rapid = self.app.options.get('tools_mill_feedrate_rapid', 1500)
         if self.app.app_units.upper() == 'IN':
@@ -129,8 +138,13 @@ class ToolToolpathPreview(AppTool):
         self._timer.stop()
         self.ui.play_btn.setText(_("Play"))
         self.tp = None
+        self._runs, self._run_ends = [], []
         self._t = 0.0
         self._token += 1
+        self._clear_canvas()
+        self._show_spots()
+        self.ui.clock_label.setText('')
+        self.ui.slider.setValue(0)
         obj = self.app.collection.get_by_name(self.ui.cnc_combo.currentText())
         if obj is None or obj.kind != 'cncjob':
             self.ui.time_label.setText(_("Choose a CNC job."))
@@ -147,7 +161,8 @@ class ToolToolpathPreview(AppTool):
 
         def work():
             try:
-                self.parsed_sig.emit(token, tpm.parse_gcode(text))
+                tp = tpm.parse_gcode(text)
+                self.parsed_sig.emit(token, (tp, tpm.cut_runs(tp)))
             except Exception as e:
                 log.exception("ToolToolpathPreview parse")
                 self.parsed_sig.emit(token, str(e))
@@ -159,7 +174,8 @@ class ToolToolpathPreview(AppTool):
         if isinstance(res, str):
             self.ui.time_label.setText('%s: %s' % (_("Could not read the G-code"), res))
             return
-        self.tp = res
+        self.tp, self._runs = res
+        self._run_ends = [r[1] for r in self._runs]
         self._show_estimate()
         self._draw_frame()
 
@@ -228,26 +244,45 @@ class ToolToolpathPreview(AppTool):
             self.ui.slider.setValue(int(1000 * self._t / total) if total else 0)
 
     def _draw_frame(self):
-        """The cut done so far, the tool and the spots of the last copper check."""
+        """Finished cutting paths stay on the canvas; each frame only redraws the path being cut
+        and the tool, so a frame costs the same on a job of 100 or 100 000 moves."""
         shapes = self.app.tool_shapes
         if shapes is None or self.tp is None or not self.isVisible():
             return
         x, y, z, i = self.tp.position_at(self._t, self._rapid())
-        shapes.clear(update=False)
-        if i >= 0:
-            pts = [(m.x0, m.y0) for m in self.tp.moves[:i + 1] if not m.rapid] + [(x, y)]
-            step = max(1, len(pts) // TRAIL_POINTS)
-            pts = pts[::step] + [pts[-1]]
-            if len(pts) > 1:
-                shapes.add(shape=LineString(pts), layer=0, color='#00C8FFFF', visible=True, tolerance=0.0)
+        done = bisect.bisect_left(self._run_ends, i)        # runs that ended before move i
+        for j in [k for k in self._run_keys if k >= done]:  # after a seek back
+            shapes.remove(self._run_keys.pop(j))
+        for j in range(done):
+            if j not in self._run_keys:
+                self._run_keys[j] = shapes.add(shape=LineString(_thin(self._runs[j][2])), layer=0,
+                                               color=TRAIL_COLOR, visible=True, tolerance=0.0)
+        for k in self._live_keys:
+            shapes.remove(k)
+        self._live_keys = []
+        if done < len(self._runs) and self._runs[done][0] <= i:
+            first, _last, pts = self._runs[done]
+            live = _thin(pts[:i - first + 1] + [(x, y)])
+            if len(live) > 1:
+                self._live_keys.append(shapes.add(shape=LineString(live), layer=0, color=TRAIL_COLOR,
+                                                  visible=True, tolerance=0.0))
         r = max(float(self.ui.width_entry.get_value() or 0) / 2, 0.05 if not self.tp.inch else 0.002)
         down = z <= 0
-        shapes.add(shape=Point(x, y).buffer(r), layer=0, color='#FF2020FF' if down else '#20C020FF',
-                   face_color='#FF202080' if down else '#20C02080', visible=True)
-        self._add_spots(shapes)
+        self._live_keys.append(shapes.add(shape=Point(x, y).buffer(r, 16), layer=0,
+                                          color='#FF2020FF' if down else '#20C020FF',
+                                          face_color='#FF202080' if down else '#20C02080', visible=True))
         shapes.redraw()
         self._drawn = True
         self._update_clock()
+
+    def _clear_canvas(self):
+        self._run_keys, self._live_keys, self._spot_keys = {}, [], []
+        if self._drawn and self.app.tool_shapes is not None:
+            try:
+                self.app.tool_shapes.clear(update=True)
+            except Exception as e:
+                log.debug("ToolToolpathPreview._clear_canvas() --> %s" % str(e))
+        self._drawn = False
 
     # ------------------------------------------------------------------ copper check
     def on_tool_kind(self, *args):
@@ -320,22 +355,18 @@ class ToolToolpathPreview(AppTool):
                 _("gap") if kind == 'gap' else _("thin"), self.app.dec_format(w, self.decimals), u,
                 self.app.dec_format(x, self.decimals), self.app.dec_format(y, self.decimals)))
         self.ui.spot_list.setVisible(bool(self._spots))
-        self._redraw_spots()
+        self._show_spots()
 
-    def _add_spots(self, shapes):
-        for kind, (x, y, w) in self._spots:
-            shapes.add(shape=Point(x, y).buffer(max(w, 0.01) * 1.5).exterior, layer=0,
-                       color='#FF0000FF' if kind == 'gap' else '#FF9900FF', visible=True)
-
-    def _redraw_spots(self):
-        if self.tp is not None:
-            self._draw_frame()
-            return
+    def _show_spots(self):
+        """The last copper check's spots, drawn once (not every animation frame)."""
         shapes = self.app.tool_shapes
         if shapes is None or not self.isVisible():
             return
-        shapes.clear(update=False)
-        self._add_spots(shapes)
+        for k in self._spot_keys:
+            shapes.remove(k)
+        self._spot_keys = [shapes.add(shape=Point(x, y).buffer(max(w, 0.01) * 1.5, 16).exterior, layer=0,
+                                      color='#FF0000FF' if kind == 'gap' else '#FF9900FF', visible=True)
+                           for kind, (x, y, w) in self._spots]
         shapes.redraw()
         self._drawn = True
 
@@ -351,13 +382,14 @@ class ToolToolpathPreview(AppTool):
     def hideEvent(self, event):
         self._timer.stop()
         self.ui.play_btn.setText(_("Play"))
-        if self._drawn and self.app.tool_shapes is not None:
-            try:
-                self.app.tool_shapes.clear(update=True)
-            except Exception as e:
-                log.debug("ToolToolpathPreview.hideEvent() --> %s" % str(e))
-        self._drawn = False
+        self._clear_canvas()
         super().hideEvent(event)
+
+
+def _thin(pts):
+    """At most about TRAIL_POINTS points, keeping the last one."""
+    step = len(pts) // TRAIL_POINTS + 1
+    return pts if step == 1 else pts[::step] + [pts[-1]]
 
 
 def _cnc_tooldia(obj):
