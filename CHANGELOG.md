@@ -8,6 +8,16 @@ CHANGELOG for FlatCAM Evo beta
 
 =================================================
 
+16.12.2026  (opening files without freezing the window; legacy 2D engine fixed)
+
+- Gerber and Excellon files are parsed in the helper processes instead of on worker threads; the parse no longer competes with the window for Python's GIL, so the window keeps responding while a board loads (longest freeze while opening a 9-layer board: about 1.3-1.6 s before, about 0.2-0.25 s now). Only the data the parse produced is copied onto the object. If a helper is not available, is replaced by New Project, or Stop is pressed, the file is parsed on the worker thread as before.
+- A plugin that is closed no longer runs its 'newest object' selection for every object loaded; its list picks the newest object when it is shown or read.
+- The Project tree reads the colour theme once instead of on every repaint.
+- Calculators and Job Automation no longer build their panel twice; Milling builds its panel while the app is idle after start, so the first open of each is faster (Milling 159 -> about 100 ms).
+- Fixed: the legacy 2D (matplotlib) graphics engine failed to draw with matplotlib 3.5 and newer ('ArtistList' object has no attribute 'clear'); also the axis, HUD and workspace outline removal.
+- Still slow: opening a saved project freezes the window for up to about 1 s while New Project rebuilds every plugin.
+- New test: tests/legacy_dxf_smoke.py (3D and 2D engines, DXF export/import, project round trip); ui_speed_smoke.py has loading checks.
+
 16.12.2026  (faster UI: plugin buttons, panels, Move to Origin, startup)
 
 - Plugin buttons (toolbar, menu, Quick Plugins bar, shortcuts) only open their plugin: a second click on an open plugin no longer closes it, a click while it is opening is ignored, and the busy cursor shows at once. The menu entries open the plugin on the next turn of the event loop, so the menu closes first. Distance, Object Distance and Move keep their on/off toggle.

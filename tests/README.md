@@ -15,6 +15,8 @@ Run them with the build virtualenv (the one that has PyQt6/shapely/vispy), from 
 .venv-build\Scripts\python.exe tests\etch_test.py
 .venv-build\Scripts\python.exe tests\xtool_smoke.py
 .venv-build\Scripts\python.exe tests\ui_speed_smoke.py
+.venv-build\Scripts\python.exe tests\legacy_dxf_smoke.py
+set FC_TEST_LEGACY=1 && .venv-build\Scripts\python.exe tests\legacy_dxf_smoke.py
 ```
 
 - **perf_probe.py** — loads a sample Gerber and times the interactive hot paths
@@ -31,7 +33,14 @@ Run them with the build virtualenv (the one that has PyQt6/shapely/vispy), from 
 - **ui_speed_smoke.py** — checks the UI speed work on the real App: every Plugins-menu panel opens from
   its menu entry, a second click keeps it open, reopening reuses the same panel without connecting a
   handler twice, Reset still works; Move to Origin moves the geometry, the drawn shapes and the
-  embedded source, and rebuilds the source only when it is read. Prints `UI SPEED SMOKE: PASS=n FAIL=n`.
+  embedded source, and rebuilds the source only when it is read. Loading: a closed plugin's object list
+  still shows the newest object, a Gerber parsed in a helper process matches the in-thread parse (and keeps
+  the object's own settings), a project survives save -> open, and a helper wait gives up when New Project
+  replaces the pool. Prints `UI SPEED SMOKE: PASS=n FAIL=n`.
+- **legacy_dxf_smoke.py** — on the 3D engine, or the legacy 2D (matplotlib) engine with
+  `FC_TEST_LEGACY=1` (forced in memory, saved settings untouched): load and plot a Gerber and an
+  Excellon, Move to Origin, open every plugin, export a Geometry to DXF and import it back as Geometry
+  and as Gerber, and a project round trip. Prints `LEGACY/DXF SMOKE (2D|3D): PASS=n FAIL=n`.
 
 Each script puts the repo root on `sys.path` and `chdir`s to it, so it can be launched
 from anywhere, and exits via `os._exit` so no "Save changes?" dialog appears.

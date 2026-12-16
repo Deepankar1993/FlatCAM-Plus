@@ -411,8 +411,9 @@ class PlotCanvasLegacy(QtCore.QObject):
             self.axis_enabled = False
             self.app.defaults['global_axis'] = False
             if self.h_line in self.axes.lines and self.v_line in self.axes.lines:
-                self.axes.lines.remove(self.h_line)
-                self.axes.lines.remove(self.v_line)
+                # Artist.remove(): matplotlib >= 3.5 axes.lines is a read-only ArtistList
+                self.h_line.remove()
+                self.v_line.remove()
                 self.app.ui.axis_status_label.setStyleSheet("")
                 if silent is None:
                     self.app.inform[str, bool].emit(_("Axis disabled."), False)
@@ -508,7 +509,7 @@ class PlotCanvasLegacy(QtCore.QObject):
 
         def remove_artist(self):
             if self.hud_holder in self.p.axes.artists:
-                self.p.axes.artists.remove(self.hud_holder)
+                self.hud_holder.remove()
 
         def on_update_text_hud(self, dx=None, dy=None, x=None, y=None):
             """
@@ -596,7 +597,7 @@ class PlotCanvasLegacy(QtCore.QObject):
 
     def delete_workspace(self):
         try:
-            self.axes.lines.remove(self.workspace_line)
+            self.workspace_line.remove()
             self.canvas.draw()
         except Exception:
             pass
@@ -1468,7 +1469,8 @@ class ShapeCollectionLegacy:
         # if we don't use this then when adding each new shape, the old ones will be added again, too
         # if obj_type == 'utility':
         #     self.axes.patches.clear()
-        self.axes.patches.clear()
+        for old_patch in list(self.axes.patches):     # axes.patches has no clear() since matplotlib 3.5
+            old_patch.remove()
         for element in local_shapes:
             if local_shapes[element]['visible'] is True:
                 if obj_type == 'excellon':
