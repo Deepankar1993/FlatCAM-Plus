@@ -147,10 +147,13 @@ class ToolBoardPanel(AppTool):
         if 0 <= row < len(self.boards):
             self._read_copies()
             del self.boards[row]
+            self.ui.table.setRowCount(0)        # the rows no longer match the boards: do not re-read
             self._fill_table()
 
     def _fill_table(self):
         t = self.ui.table
+        if t.rowCount() <= len(self.boards):
+            self._read_copies()         # rows match the first boards (one may be new): keep typed counts
         t.setRowCount(len(self.boards))
         u = self.app.app_units.lower()
         for row, b in enumerate(self.boards):
@@ -216,13 +219,20 @@ class ToolBoardPanel(AppTool):
             self._status(_("No copy fits on the blank."), 'ERROR_NOTCL')
             return
         groups = {}         # (role, kind) -> [(object, matrix)]
+        missing = set()
         for p in self.placements:
             board = self.boards[p.key]
             m = pl.placement_matrix(board['bounds'], p)
             for name in board['objects']:
                 obj = self.app.collection.get_by_name(name)
-                if obj is not None:
+                if obj is None:
+                    missing.add(name)
+                else:
                     groups.setdefault((board['roles'].get(name, name), obj.kind), []).append((obj, m))
+        if missing:
+            self._status(_("These objects were deleted or renamed since they were added: %s. "
+                           "Remove the board and add it again.") % ', '.join(sorted(missing)), 'ERROR_NOTCL')
+            return
         n_copies = len(self.placements)
         self._busy = True
         self.result = None
@@ -237,7 +247,9 @@ class ToolBoardPanel(AppTool):
                     for (role, kind), items in sorted(groups.items()):
                         name = pl.panel_name(role)
                         init = _gerber_init(app, name, items) if kind == 'gerber' else _excellon_init(app, name, items)
-                        app.app_obj.new_object(kind, name, init, plot=True, autoselected=False)
+                        res = app.app_obj.new_object(kind, name, init, plot=True, autoselected=False)
+                        if res in ('fail', 'defective'):       # new_object swallows init errors
+                            raise RuntimeError(_("the layer %s could not be made") % name)
                         made.append(name)
                 self.done_sig.emit({'ok': True, 'objects': made,
                                     'message': _("Panel made with %d copies: %s.") % (n_copies, ', '.join(made))})
@@ -273,7 +285,7 @@ def _tx(geom, m):
         return None
     if isinstance(geom, (list, tuple)):
         return [_tx(g, m) for g in geom]
-    return affine_transform(geom, m)
+    return affine_transform(geom, m) if hasattr(geom, 'geom_type') else geom
 
 
 def _copy_options(new_obj, src, app_obj):
@@ -291,8 +303,13 @@ def _gerber_init(app, name, items):
         nid = 10
         for obj, m in items:
             for ap, val in obj.tools.items():
+                geo = [{k: _tx(g, m) for k, g in el.items()} for el in val.get('geometry', [])]
+                if str(ap) == '0':
+                    # regions (pours, zones): export writes them only from aperture 0, so all copies share it
+                    tools.setdefault(0, {'type': 'REG', 'size': 0.0, 'geometry': []})['geometry'] += geo
+                    continue
                 new_val = {k: deepcopy(v) for k, v in val.items() if k != 'geometry'}
-                new_val['geometry'] = [{k: _tx(g, m) for k, g in el.items()} for el in val.get('geometry', [])]
+                new_val['geometry'] = geo
                 tools[nid] = new_val
                 nid += 1
             solid.append(_tx(obj.solid_geometry, m))

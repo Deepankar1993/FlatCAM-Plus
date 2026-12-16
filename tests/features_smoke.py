@@ -417,6 +417,19 @@ def check_toolpath_preview(app_qt, fc, tmp):
            str(ui.width_entry.get_value()))
 
 
+REGION_GBR = """%FSLAX26Y26*%
+%MOMM*%
+G36*
+X0Y0D02*
+X20000000Y0D01*
+X20000000Y10000000D01*
+X0Y10000000D01*
+X0Y0D01*
+G37*
+M02*
+"""
+
+
 def check_board_panel(app_qt, fc, tmp):
     bp = fc.board_panel_tool
     bp.run()
@@ -478,6 +491,42 @@ def check_board_panel(app_qt, fc, tmp):
     bp.on_arrange()
     record("panel_too_many_reported", "Do not fit" in ui.status_label.text() and "brd (2)" in ui.status_label.text(),
            ui.status_label.text())
+
+    # a copy count typed in survives adding another board
+    ui.table.cellWidget(1, 2).setValue(3)
+    rp = os.path.join(tmp, "zone.gbr")
+    open(rp, "w").write(REGION_GBR)
+    fc.f_handlers.open_gerber(rp, outname="zone-F_Cu.gbr")
+    wait_for(app_qt, lambda: fc.collection.get_by_name("zone-F_Cu.gbr") is not None)
+    bp.add_board(["zone-F_Cu.gbr"], copies=2)
+    one = fc.f_handlers.export_gerber(obj_name="zone-F_Cu.gbr", filename=None,
+                                      local_use=fc.collection.get_by_name("zone-F_Cu.gbr"), use_thread=False)
+    one = (one if isinstance(one, str) else one.getvalue()).count("G36")
+    record("panel_copy_counts_kept", [ui.table.cellWidget(r, 2).value() for r in range(3)] == [10, 3, 2],
+           str([ui.table.cellWidget(r, 2).value() for r in range(3)]))
+
+    # copper regions (pours) are kept in the exported panel Gerber
+    while len(bp.boards) > 1:
+        ui.table.setCurrentCell(0, 0)
+        bp.on_remove()
+    bp.result = None
+    before = set(fc.collection.get_names())
+    bp.on_make()
+    wait_for(app_qt, lambda: bp.result is not None, timeout=60)
+    wait_for(app_qt, lambda: set(fc.collection.get_names()) - before, timeout=60)
+    new = [fc.collection.get_by_name(n) for n in set(fc.collection.get_names()) - before]
+    src = new[0].source_file if new else ""
+    src = src if isinstance(src, str) else src.getvalue()
+    record("panel_regions_exported", bp.result and bp.result["ok"] and one > 0 and src.count("G36") == 2 * one,
+           "%s, G36 x%d (one board x%d)" % ([o.obj_options["name"] for o in new], src.count("G36"), one))
+
+    # an object deleted after Add: refused with a message, not a half panel
+    fc.collection.delete_by_name("zone-F_Cu.gbr")
+    settle(app_qt)
+    bp.result = None
+    bp.on_make()
+    record("panel_deleted_object_refused", bp.result is None and not bp._busy
+           and "deleted or renamed" in ui.status_label.text(), ui.status_label.text())
 
 
 def run_tests(app_qt, fc, tmp):
