@@ -56,8 +56,8 @@ class ToolJobAutomation(AppTool):
         self.form_fields = {}           # key -> (field_dict, widget) for the selected step
         self._selected_uid = None
 
-        self.ui = JobAutomationUI(layout=self.layout, app=self.app)
-        self.pluginName = self.ui.pluginName
+        self.build_panel()
+        self.mark_ui_built()
 
     # ------------------------------------------------------------------- shell
     def run(self, toggle=True):
@@ -108,12 +108,15 @@ class ToolJobAutomation(AppTool):
         # without colliding with any shortcut in appPlugins/*.py.
         AppTool.install(self, icon, separator, shortcut='Ctrl+Alt+J', **kwargs)
 
+    def build_panel(self):
+        self.clear_ui(self.layout)
+        self.ui = JobAutomationUI(layout=self.layout, app=self.app)
+        self.pluginName = self.ui.pluginName
+        self.connect_signals_at_init()
+
     def set_tool_ui(self):
-        rebuilt = self.needs_ui_rebuild()
-        if rebuilt:
-            self.clear_ui(self.layout)
-            self.ui = JobAutomationUI(layout=self.layout, app=self.app)
-            self.pluginName = self.ui.pluginName
+        if self.needs_ui_rebuild():
+            self.build_panel()
 
         try:
             self.ui.outdir_entry.set_value(self.app.options.get("tools_job_auto_output_dir", ""))
@@ -133,8 +136,6 @@ class ToolJobAutomation(AppTool):
             pass
         self._auto_pick_drills()
 
-        if rebuilt:
-            self.connect_signals_at_init()
         self._on_preset_changed(self.ui.preset_combo.currentIndex())
         self.build_table()
         self._clear_step_form()

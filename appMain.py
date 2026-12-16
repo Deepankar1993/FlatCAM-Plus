@@ -1889,6 +1889,29 @@ class App(QtCore.QObject):
         except Exception as err:
             self.log.debug("App.install_tools() Quick Plugins bar --> %s" % str(err))
 
+        # plugins that build their panel only on first open: build it while the app is idle instead
+        QtCore.QTimer.singleShot(4000, self.prebuild_plugin_panels)
+
+    def prebuild_plugin_panels(self):
+        """Build, one per idle moment, the panels of plugins that would otherwise build them on first open."""
+        pending = [t for t in getattr(self, 'app_plugins', [])
+                   if hasattr(t, 'build_panel') and getattr(t, '_ui_built_key', None) is None]
+
+        def next_one():
+            while pending:
+                tool = pending.pop(0)
+                # skip a plugin the user opened meanwhile, or one replaced by a New Project
+                if tool in self.app_plugins and getattr(tool, '_ui_built_key', None) is None:
+                    try:
+                        if tool.needs_ui_rebuild():
+                            tool.build_panel()
+                    except Exception as err:
+                        tool._ui_built_key = None       # its first open builds it as before
+                        self.log.debug("App.prebuild_plugin_panels() %s --> %s" % (tool.pluginName, str(err)))
+                    QtCore.QTimer.singleShot(150, next_one)
+                    return
+        next_one()
+
     def remove_tools(self):
         """
         Will remove all the actions in the Tool menu.

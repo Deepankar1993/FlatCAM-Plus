@@ -2706,7 +2706,35 @@ class FCComboBox(QtWidgets.QComboBox):
 
     def on_model_changed(self, parent, first, last):
         if self.model().data(parent, QtCore.Qt.ItemDataRole.DisplayRole) == self.obj_type:
-            self.setCurrentIndex(first)
+            if self.isVisible():
+                self.setCurrentIndex(first)
+            else:
+                # a closed plugin's combo: selecting now would run its handlers on every loaded object;
+                # remember the new row and select it when the combo is shown or read
+                self._pending_last = QtCore.QPersistentModelIndex(self.model().index(first, 0, parent))
+
+    def _apply_pending_last(self):
+        pending = getattr(self, '_pending_last', None)
+        if pending is not None:
+            self._pending_last = None
+            if pending.isValid() and pending.parent() == self.rootModelIndex():
+                self.setCurrentIndex(pending.row())
+
+    def showEvent(self, event):
+        self._apply_pending_last()
+        super().showEvent(event)
+
+    def currentText(self):
+        self._apply_pending_last()
+        return super().currentText()
+
+    def currentIndex(self):
+        self._apply_pending_last()
+        return super().currentIndex()
+
+    def setCurrentIndex(self, index):
+        self._pending_last = None       # an explicit choice beats a remembered "newest object"
+        super().setCurrentIndex(index)
 
 
 class FCComboBox2(FCComboBox):

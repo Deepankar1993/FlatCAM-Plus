@@ -36,8 +36,8 @@ class ToolCalculator(AppTool):
         # #############################################################################
         # ######################### Tool GUI ##########################################
         # #############################################################################
-        self.ui = CalcUI(layout=self.layout, app=self.app)
-        self.pluginName = self.ui.pluginName
+        self.build_panel()
+        self.mark_ui_built()
 
         self.units = ''
 
@@ -145,17 +145,17 @@ class ToolCalculator(AppTool):
     def install(self, icon=None, separator=None, **kwargs):
         AppTool.install(self, icon, separator, shortcut='Alt+C', **kwargs)
 
+    def build_panel(self):
+        self.clear_ui(self.layout)
+        self.ui = CalcUI(layout=self.layout, app=self.app)
+        self.pluginName = self.ui.pluginName
+        self.connect_signals_at_init()
+
     def set_tool_ui(self):
         self.units = self.app.app_units.lower()
 
-        rebuilt = self.needs_ui_rebuild()
-        if rebuilt:
-            self.clear_ui(self.layout)
-            self.ui = CalcUI(layout=self.layout, app=self.app)
-            self.pluginName = self.ui.pluginName
-
-        if rebuilt:
-            self.connect_signals_at_init()
+        if self.needs_ui_rebuild():
+            self.build_panel()
 
         # ## Initialize form
         # Units Calculator

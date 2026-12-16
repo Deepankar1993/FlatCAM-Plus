@@ -508,8 +508,10 @@ class ObjectCollection(QtCore.QAbstractItemModel):
                 return index.internalPointer().data(index.column())
 
         if role == Qt.ItemDataRole.ForegroundRole:
-            theme_settings = QtCore.QSettings("Open Source", "FlatCAM_EVO")
-            theme = theme_settings.value('theme', type=str)
+            # read once: a QSettings lookup per painted row was a registry read on every repaint
+            theme = getattr(self, '_theme', None)
+            if theme is None:
+                theme = self._theme = QtCore.QSettings("Open Source", "FlatCAM_EVO").value('theme', type=str)
 
             if theme == 'dark':
                 color = QColor(self.app.options['global_proj_item_color_dark'][:-2])

@@ -9,6 +9,9 @@ built once, Move to Origin moves what is drawn instead of re-plotting and re-exp
     its Reset button (if any) still works; no exception is raised on the way
   * Move to Origin: the geometry, the drawn shapes and the embedded source all end at the origin;
     the source is rebuilt only when read
+  * loading: a closed plugin's object list still shows the newest object; Gerber/Excellon parsed in a
+    helper process match the in-thread parse and keep the object's save list; a project survives a
+    save -> open round trip; a helper wait gives up when New Project replaces the pool
 
     .venv-build\\Scripts\\python.exe tests\\ui_speed_smoke.py
 
@@ -184,11 +187,84 @@ def check_move_to_origin(app_qt, fc):
     record("project_dict_has_new_source", grb.to_dict().get('source_file') == src, "")
 
 
+def check_closed_plugin_combos(fc):
+    """objects were loaded with every plugin closed: their 'newest object' lists were not touched then,
+    but must show the newest object as soon as they are read"""
+    from appGUI.GUIElements import FCComboBox
+    bad, n = [], 0
+    for tool in {a.parent() for a in fc.ui.menu_plugins.actions() if getattr(a.parent(), 'open_only', False)}:
+        for cb in tool.findChildren(FCComboBox):
+            if not cb.is_last or cb.model() is not fc.collection:
+                continue
+            want = {'gerber': 'speed_square', 'excellon': 'speed_drills'}.get(str(cb.obj_type).lower())
+            if want is None or cb.rootModelIndex().data() != cb.obj_type:
+                continue
+            n += 1
+            if cb.currentText() != want:
+                bad.append("%s:%s" % (tool.pluginName, cb.currentText()))
+    record("closed_plugin_lists_show_newest_object", n > 0 and not bad, "%d lists %s" % (n, ", ".join(bad[:4])))
+
+
+def check_helper_parse(fc, tmp):
+    from appParsers import parse_worker
+    from appObjects.GerberObject import GerberObject
+    gbr = os.path.join(tmp, "speed_square.gbr")
+    a, b = GerberObject("a"), GerberObject("b")
+    a.units = b.units = fc.options["units"]
+    parse_worker.parse_file(a, 'gerber', gbr, fc)
+    b.parse_file(gbr)
+    from shapely.ops import unary_union
+    same_geo = unary_union(a.solid_geometry).equals(unary_union(b.solid_geometry))
+    record("helper_parse_matches_in_thread", same_geo and
+           sorted(a.tools) == sorted(b.tools) and a.units == b.units, "")
+    record("helper_parse_keeps_save_list", 'obj_options' in a.ser_attrs and a.ser_attrs == b.ser_attrs, "")
+    # only parsed data may cross over: a bare parser's 0.0 drawing tolerance once made every outline
+    # draw at full resolution (8x the points, seconds slower to redraw and delete)
+    record("helper_parse_keeps_object_settings", a.drawing_tolerance == b.drawing_tolerance > 0,
+           "%s %s" % (a.drawing_tolerance, b.drawing_tolerance))
+
+    import threading
+    out = []
+
+    def wait():
+        try:
+            parse_worker._run_in_helper(fc, time.sleep, (5,))
+            out.append("finished")
+        except parse_worker._HelperGone:
+            out.append("gave up")
+    th = threading.Thread(target=wait)
+    th.start()
+    time.sleep(0.5)
+    t = time.time()
+    fc.clear_pool()                                     # what New Project does
+    th.join(5)
+    record("helper_wait_survives_pool_replacement", out == ["gave up"] and time.time() - t < 2,
+           "%s %.1fs" % (out, time.time() - t))
+
+
+def check_project_round_trip(app_qt, fc, tmp):
+    prj = os.path.join(tmp, "speed.FlatPrj")
+    before = {o.obj_options['name']: [round(v, 4) for v in o.bounds()] for o in fc.collection.get_list()}
+    fc.f_handlers.save_project(prj, silent=True)
+    fc.f_handlers.on_file_new_project()
+    settle(app_qt)
+    fc.f_handlers.open_project(prj, from_tcl=True)
+    t = time.time()
+    while time.time() - t < 30 and len(fc.collection.get_names()) < len(before):
+        settle(app_qt)
+    settle(app_qt, 10)
+    after = {o.obj_options['name']: [round(v, 4) for v in o.bounds()] for o in fc.collection.get_list()}
+    record("project_round_trip", after == before, "%s vs %s" % (sorted(after), sorted(before)))
+
+
 def run_tests(app_qt, fc, tmp):
     check_translate_many()
     load(app_qt, fc, tmp)
+    check_closed_plugin_combos(fc)
+    check_helper_parse(fc, tmp)
     check_plugins(app_qt, fc)
     check_move_to_origin(app_qt, fc)
+    check_project_round_trip(app_qt, fc, tmp)
     record("no_exceptions", not ERRORS, "; ".join(ERRORS[:3]))
 
 
