@@ -64,7 +64,7 @@ class Recipe:
     @classmethod
     def from_dict(cls, d):
         """A recipe from a JSON dict; raises ValueError for one that cannot be used."""
-        if not isinstance(d, dict) or not str(d.get("name", "")).strip():
+        if not isinstance(d, dict) or not isinstance(d.get("name"), str) or not d["name"].strip():
             raise ValueError("recipe without a name")
         kind = d.get("kind")
         settings = d.get("settings")
@@ -95,7 +95,8 @@ class Recipe:
         for step in job.steps:
             is_cut_cnc = step.type == jm.CNCJOB and step.params.get("name") in cut_outputs
             for k, v in self.settings.get(step.type, {}).items():
-                if step.type == jm.CUTOUT and k == "cut_z":
+                # the cutout's CNC job never takes the isolation depth: only the recipe's cut_z
+                if (step.type == jm.CUTOUT and k == "cut_z") or (is_cut_cnc and k == "z_cut"):
                     continue
                 step.params[k] = _scale(k, v, f)
             if is_cut_cnc and cut_z is not None:
@@ -178,28 +179,32 @@ class RecipeStore:
         self.path = path
         self.user = []
         self.problems = []      # messages about entries that could not be read
+        self._kept = []         # entries this version cannot read: written back unchanged
+        self._unreadable = False
         self.reload()
 
     def reload(self):
-        self.user, self.problems = [], []
+        self.user, self.problems, self._kept, self._unreadable = [], [], [], False
         if not self.path or not os.path.exists(self.path):
             return
         try:
             with open(self.path, "r", encoding="utf-8") as f:
                 data = json.load(f)
         except Exception as e:
+            self._unreadable = True
             self.problems.append("Could not read %s: %s" % (self.path, e))
             return
-        self.user = self._parse(data.get("recipes", []) if isinstance(data, dict) else [])
+        self.user, self._kept = self._parse(_entries(data))
 
     def _parse(self, entries):
-        out = []
+        out, bad = [], []
         for d in entries:
             try:
                 out.append(Recipe.from_dict(d))
-            except (ValueError, TypeError) as e:
+            except Exception as e:
+                bad.append(d)
                 self.problems.append("Skipped a recipe: %s" % e)
-        return out
+        return out, bad
 
     def all(self, kind=None):
         mine = {r.name for r in self.user}
@@ -211,12 +216,14 @@ class RecipeStore:
 
     def put(self, recipe):
         """Add or replace (by name) a user recipe and save."""
+        self.reload()           # another panel may have saved since this one read the file
         recipe.builtin = False
         self.user = [r for r in self.user if r.name != recipe.name] + [recipe]
         self.save()
 
     def delete(self, name):
         """Delete a user recipe; returns False for a built-in or unknown name."""
+        self.reload()
         n = len(self.user)
         self.user = [r for r in self.user if r.name != name]
         if len(self.user) == n:
@@ -225,7 +232,12 @@ class RecipeStore:
         return True
 
     def save(self):
-        _write_json(self.path, [r.to_dict() for r in self.user])
+        if self._unreadable and os.path.exists(self.path):
+            # keep the file that could not be read instead of writing over it
+            os.replace(self.path, self.path + ".bak")
+            self._unreadable = False
+            self.problems.append("The unreadable recipes file was kept as %s.bak" % self.path)
+        _write_json(self.path, [r.to_dict() for r in self.user] + self._kept)
 
     def export(self, path, names=None):
         _write_json(path, [r.to_dict() for r in self.all() if names is None or r.name in names])
@@ -234,12 +246,18 @@ class RecipeStore:
         """Add every readable recipe in ``path`` (same name replaces); returns how many."""
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
-        got = self._parse(data.get("recipes", []) if isinstance(data, dict) else [])
+        self.reload()
+        got, _bad = self._parse(_entries(data))
         for r in got:
             self.user = [u for u in self.user if u.name != r.name] + [r]
         if got:
             self.save()
         return len(got)
+
+
+def _entries(data):
+    entries = data.get("recipes") if isinstance(data, dict) else None
+    return entries if isinstance(entries, list) else []
 
 
 def _write_json(path, recipes):

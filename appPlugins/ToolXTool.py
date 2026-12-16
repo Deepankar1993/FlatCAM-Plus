@@ -208,6 +208,7 @@ class ToolXTool(AppTool):
     # ------------------------------------------------------------- UI loading
     def set_tool_ui(self):
         opts = self.app.options
+        self.ui.recipe_bar.refresh()
         self._loading = True
         try:
             ui = self.ui
@@ -264,6 +265,7 @@ class ToolXTool(AppTool):
                            ('gap', self.ui.gap_entry), ('kerf', self.ui.kerf_entry)):
             if key in vals:
                 entry.set_value(float(vals[key]))
+                self.app.options['tools_xtool_' + key] = float(vals[key])
         for key in self._RECIPE_OPTION_KEYS:
             if key in vals:
                 self.app.options['tools_xtool_' + key] = float(vals[key])
@@ -1697,7 +1699,7 @@ class XToolUI:
                  _("Total isolation gap [mm]. Recommended 0.20 - 0.30.")),
                 (_("Kerf offset"), self.kerf_entry,
                  _("Moves every score (trace isolation) line this much further away\n"
-                   "from the copper, for the laser kerf [mm]. Default 0.02.")))):
+                   "from the copper, for the laser kerf [mm]. Default 0.02."))), 1):
             lbl = FCLabel('%s [mm]:' % text)
             lbl.setToolTip(tip)
             grid.addWidget(lbl, r, 0)

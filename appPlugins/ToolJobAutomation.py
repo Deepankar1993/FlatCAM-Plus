@@ -117,6 +117,7 @@ class ToolJobAutomation(AppTool):
     def set_tool_ui(self):
         if self.needs_ui_rebuild():
             self.build_panel()
+        self.ui.recipe_bar.refresh()
 
         try:
             self.ui.outdir_entry.set_value(self.app.options.get("tools_job_auto_output_dir", ""))

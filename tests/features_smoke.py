@@ -158,6 +158,9 @@ def check_recipes(app_qt, fc, tmp):
     settle(app_qt)
     xu = xt.ui
     use_temp_recipes(xu.recipe_bar, path)
+    grid = xu.recipe_bar.parentWidget().layout()
+    rows = [grid.getItemPosition(grid.indexOf(w))[0] for w in (xu.recipe_bar, xu.line_width_entry)]
+    record("xtool_recipe_row_own_line", rows[0] != rows[1], str(rows))
     xu.gap_entry.set_value(0.30)
     fc.options['tools_xtool_score_power_min'] = 10.0
     laser = rc.get_builtin(rc.KIND_LASER)

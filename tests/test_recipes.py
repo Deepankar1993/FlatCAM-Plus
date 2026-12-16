@@ -138,6 +138,53 @@ def test_import_export():
     assert rc.RecipeStore(dst.path).get("a") is not None
 
 
+def test_two_stores_do_not_overwrite_each_other():
+    path = _tmp()
+    a, b = rc.RecipeStore(path), rc.RecipeStore(path)     # two panels, each read the file once
+    a.put(rc.Recipe.from_laser_values("laser one", {"gap": 0.2}))
+    b.put(rc.Recipe("mill one", rc.KIND_MILL, settings={jm.ISOLATE: {"dia": 0.3}}))
+    names = {r.name for r in rc.RecipeStore(path).user}
+    assert names == {"laser one", "mill one"}, names
+
+
+def test_unreadable_file_kept_as_backup():
+    path = _tmp()
+    open(path, "w").write("{broken")
+    s = rc.RecipeStore(path)
+    s.put(rc.Recipe.from_laser_values("new", {"gap": 0.2}))
+    assert open(path + ".bak").read() == "{broken"
+    assert [r.name for r in rc.RecipeStore(path).user] == ["new"]
+
+
+def test_unreadable_entries_written_back():
+    path = _tmp()
+    odd = {"name": "future", "kind": "plasma", "settings": {"amps": 40}}
+    json.dump({"recipes": [odd, 5]}, open(path, "w"))
+    s = rc.RecipeStore(path)
+    s.put(rc.Recipe.from_laser_values("new", {"gap": 0.2}))
+    raw = json.load(open(path))["recipes"]
+    assert odd in raw and 5 in raw and any(d.get("name") == "new" for d in raw if isinstance(d, dict))
+
+
+def test_bad_shapes_do_not_raise():
+    path = _tmp()
+    json.dump({"recipes": 5}, open(path, "w"))
+    assert rc.RecipeStore(path).user == []
+    json.dump({"recipes": [{"name": 5, "kind": "laser", "settings": {}}]}, open(path, "w"))
+    s = rc.RecipeStore(path)
+    assert s.user == [] and s.problems
+
+
+def test_recipe_without_cut_z_keeps_cutout_depth():
+    job = _full_job()
+    cut_cnc = [s for s in job.steps if s.type == jm.CNCJOB][1]
+    plan_depth = cut_cnc.params["z_cut"]
+    r = rc.Recipe("no cut", rc.KIND_MILL, settings={jm.CNCJOB: {"z_cut": -0.05}})
+    r.apply_to_job(job)
+    cncs = [s for s in job.steps if s.type == jm.CNCJOB]
+    assert cncs[0].params["z_cut"] == -0.05 and cncs[1].params["z_cut"] == plan_depth
+
+
 def _run_all():
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0
