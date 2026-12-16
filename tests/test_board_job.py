@@ -62,6 +62,33 @@ def test_default_out_dir():
     assert bj.default_out_dir("", None) == ""
 
 
+def test_pick_loaded_prefers_selection_then_panel():
+    loaded = [("brd-F_Cu.gbr", "gerber"), ("brd-Edge_Cuts.gbr", "gerber"), ("brd-PTH.drl", "excellon"),
+              ("brd-F_Cu_iso", "geometry"),
+              ("panel-F_Cu", "gerber"), ("panel-Edge_Cuts", "gerber"), ("panel-PTH", "excellon")]
+    # nothing selected: the panel, not the original board loaded next to it
+    g, e, src = bj.pick_loaded(loaded)
+    assert (g, e, src) == (["panel-F_Cu", "panel-Edge_Cuts"], ["panel-PTH"], "panel")
+    assert bj.find_layers(g, e) == {"top_copper": "panel-F_Cu", "bottom_copper": None,
+                                    "outline": "panel-Edge_Cuts", "drills": "panel-PTH"}
+    # a selection wins (non-board objects in it are ignored)
+    g, e, src = bj.pick_loaded(loaded, ["brd-F_Cu.gbr", "brd-PTH.drl", "brd-F_Cu_iso"])
+    assert (g, e, src) == (["brd-F_Cu.gbr"], ["brd-PTH.drl"], "selected")
+    # no panel: everything, as before
+    assert bj.pick_loaded(loaded[:4]) == (["brd-F_Cu.gbr", "brd-Edge_Cuts.gbr"], ["brd-PTH.drl"], "all")
+    # two panels: the user has to choose
+    two = loaded + [("panel-F_Cu_1", "gerber"), ("panel-Edge_Cuts_1", "gerber")]
+    assert bj.pick_loaded(two) == ([], [], "several_panels")
+    assert bj.pick_loaded(two, ["panel-F_Cu_1", "panel-Edge_Cuts_1"])[2] == "selected"
+    # a panel layer whose own name ends in a number is not a second panel
+    assert bj.pick_loaded(loaded + [("panel-User_1", "gerber")])[2] == "panel"
+    # one object left selected after loading (the app selects what it loads) is not a choice
+    assert bj.pick_loaded(loaded[:4], ["brd-PTH.drl"])[2] == "all"
+    # a board file of the user's own named panel-... is not a Board Panel
+    own = [("panel-controller-F_Cu.gbr", "gerber"), ("other-F_Cu.gbr", "gerber")]
+    assert bj.pick_loaded(own)[2] == "all"
+
+
 def _run_all():
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0

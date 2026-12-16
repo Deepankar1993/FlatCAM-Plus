@@ -27,6 +27,38 @@ def find_layers(gerber_names, excellon_names):
     return {role: got.get(role) for role, _label in ROLE_LABELS}
 
 
+PANEL_PREFIX = "panel-"
+
+
+def pick_loaded(objects, selected=()):
+    """The loaded objects Board to Job uses when no folder is given. ``objects``: [(name, kind)]
+    in load order, kind 'gerber' / 'excellon' / other; ``selected``: the selected names.
+
+    1. the selected Gerber / Excellon objects, when they include a top copper layer (a lone
+       object left selected after loading - the app selects what it loads - is not a choice);
+    2. else, when a Board Panel is loaded (its ``panel-F_Cu``), the panel's layers (``panel-*``),
+       so the original boards loaded next to it are not picked by mistake; with several panels loaded ('panel-F_Cu' and 'panel-F_Cu_1'), none:
+       source 'several_panels' - the user selects the one to use;
+    3. else every loaded Gerber / Excellon.
+    Returns (gerber names, excellon names, source), source 'selected', 'panel', 'several_panels' or 'all'."""
+    from appAutomation.panel_layout import PANEL_NAMES
+    objs = [(n, k) for n, k in objects if k in ("gerber", "excellon")]
+    chosen = [o for o in objs if o[0] in set(selected)]
+    source = "selected"
+    if not find_layers([n for n, k in chosen if k == "gerber"], [])["top_copper"]:
+        top = PANEL_PREFIX + PANEL_NAMES["top_copper"]
+        # the collection names a repeated 'panel-F_Cu' 'panel-F_Cu_1', 'panel-F_Cu_2' ...
+        tops = [n for n, k in objs if k == "gerber" and
+                (n == top or (n.rpartition("_")[0] == top and n.rpartition("_")[2].isdigit()))]
+        if len(tops) > 1:
+            chosen, source = [], "several_panels"
+        elif tops:
+            chosen, source = [o for o in objs if o[0].startswith(PANEL_PREFIX)], "panel"
+        else:
+            chosen, source = objs, "all"
+    return ([n for n, k in chosen if k == "gerber"], [n for n, k in chosen if k == "excellon"], source)
+
+
 def files_needed(machine, gerber_paths, drill_paths):
     """The files a machine's job uses: the mill plan needs top copper, outline and drills only;
     the xTool job also uses the bottom copper, legends and masks, so it keeps them all."""

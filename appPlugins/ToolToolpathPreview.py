@@ -4,6 +4,7 @@
 # MIT Licence                                              #
 # ##########################################################
 import bisect
+import time
 
 from PyQt6 import QtWidgets, QtCore
 from shapely.geometry import Point, LineString
@@ -56,6 +57,7 @@ class ToolToolpathPreview(AppTool):
         self._spot_keys = []
         self._timer = QtCore.QTimer(self)
         self._timer.setInterval(FRAME_MS)
+        self._last_frame = None
         self._timer.timeout.connect(self._on_frame)
         self.parsed_sig.connect(self._on_parsed)
         self.checked_sig.connect(self._on_checked)
@@ -210,6 +212,8 @@ class ToolToolpathPreview(AppTool):
             return
         if self._t >= self.tp.duration(self._rapid()):
             self._t = 0.0
+        self._last_frame = None
+        self._timer.setInterval(FRAME_MS)
         self._timer.start()
         self.ui.play_btn.setText(_("Pause"))
 
@@ -227,13 +231,23 @@ class ToolToolpathPreview(AppTool):
             self._timer.stop()
             return
         speed = SPEEDS[self.ui.speed_combo.currentIndex()]
-        self._t += speed * FRAME_MS / 1000.0
+        now = time.perf_counter()
+        # by the clock, not the frame count: x1 is real time even when frames come slower (2D engine)
+        step = FRAME_MS / 1000.0 if self._last_frame is None else min(now - self._last_frame, 1.0)
+        self._last_frame = now
+        self._t += speed * step
         total = self.tp.duration(self._rapid())
         if self._t >= total:
             self._t = total
             self._timer.stop()
             self.ui.play_btn.setText(_("Play"))
         self._draw_frame()
+        # a frame dearer than its slot (many objects on the 2D engine): still leave a full slot for the
+        # user's input before the next one
+        cost_ms = (time.perf_counter() - now) * 1000.0
+        want = int(max(FRAME_MS, cost_ms + FRAME_MS))
+        if abs(want - self._timer.interval()) > 0.2 * self._timer.interval():   # setInterval restarts it
+            self._timer.setInterval(want)
 
     def _update_clock(self):
         if self.tp is None:

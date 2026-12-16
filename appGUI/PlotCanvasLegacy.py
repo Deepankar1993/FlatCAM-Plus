@@ -897,6 +897,12 @@ class PlotCanvasLegacy(QtCore.QObject):
                 ax.set_yticks([])  # No ticks
                 ax.patch.set_visible(False)  # No background
                 ax.set_aspect(1)
+                # nothing of the x / y axis shows on an overlay; switched off, a redraw skips laying
+                # out its (empty) ticks - most of the redraw time with many objects loaded
+                ax.set_axis_off()
+                # an overlay with nothing on it (most plugins' layers, a hidden object) is skipped by the
+                # redraw; every collection's redraw() ends here, so one that gets content shows again
+                ax.set_visible(bool(ax.lines or ax.patches or ax.collections or ax.texts or ax.images))
             ax.set_xlim((xmin, xmax))
             ax.set_ylim((ymin, ymax))
             ax.set_position([x_ratio, y_ratio, 1 - 2 * x_ratio, 1 - 2 * y_ratio])
@@ -1441,6 +1447,7 @@ class ShapeCollectionLegacy:
         """
         self._shapes.clear()
         self.shape_id = 0
+        self._drawn_lines = []
 
         self.axes.cla()
         try:
@@ -1471,6 +1478,14 @@ class ShapeCollectionLegacy:
         #     self.axes.patches.clear()
         for old_patch in list(self.axes.patches):     # axes.patches has no clear() since matplotlib 3.5
             old_patch.remove()
+        # the lines the last redraw plotted: without this, removed shapes stay on screen and every
+        # redraw stacks another copy of each line (slower each time)
+        for old_line in getattr(self, '_drawn_lines', ()):
+            try:
+                old_line.remove()
+            except (ValueError, NotImplementedError):     # already gone (axes cleared)
+                pass
+        lines_before = set(self.axes.lines)
         for element in local_shapes:
             if local_shapes[element]['visible'] is True:
                 if obj_type == 'excellon':
@@ -1639,6 +1654,7 @@ class ShapeCollectionLegacy:
                             except Exception as e:
                                 self.app.log.error(
                                     "ShapeCollectionLegacy.redraw() utility lines no face_color --> %s" % str(e))
+        self._drawn_lines = [ln for ln in self.axes.lines if ln not in lines_before]
         self.app.plotcanvas.auto_adjust_axes()
 
     def set(self, text, pos, visible=True, font_size=16, color=None):

@@ -57,6 +57,20 @@ def settle(app_qt, rounds=4):
             app_qt.processEvents()
 
 
+# FC_TEST_LEGACY=1 runs every check on the 2D (matplotlib) engine; the setting is forced in memory only
+LEGACY = os.environ.get("FC_TEST_LEGACY") == "1"
+
+
+def force_engine():
+    import defaults
+    for cls in (defaults.AppDefaults, defaults.AppOptions):
+        orig = cls.__getitem__
+
+        def getitem(self, item, _orig=orig):
+            return '2D' if item == "global_graphic_engine" else _orig(self, item)
+        cls.__getitem__ = getitem
+
+
 def wait_for(app_qt, cond, timeout=30):
     t = time.time()
     while time.time() - t < timeout and not cond():
@@ -387,9 +401,15 @@ def check_toolpath_preview(app_qt, fc, tmp):
     if tp._timer.isActive():
         tp.on_play()
     fps = counter["n"] / 3.0
-    record("tp_big_job_smooth", gap < 300 and fps >= 10 and len(tp._run_keys) > 0,
-           "%d moves, %d paths: %.0f frames/s, longest freeze %.0f ms, %d paths drawn" % (
-               len(big.moves), len(tp._runs), fps, gap, len(tp._run_keys)))
+    # the clock follows real time at any frame rate (x speed), unless the job ended first
+    from appPlugins.ToolToolpathPreview import SPEEDS
+    want_t = min(SPEEDS[ui.speed_combo.currentIndex()] * 3.0, big.duration(tp._rapid()))
+    # the 2D engine redraws the whole figure (every object loaded) each frame: fewer frames there,
+    # but the window must stay as responsive
+    min_fps = 3 if LEGACY else 10
+    record("tp_big_job_smooth", gap < 300 and fps >= min_fps and len(tp._run_keys) > 0 and tp._t >= 0.8 * want_t,
+           "%d moves, %d paths: %.0f frames/s, longest freeze %.0f ms, %d paths drawn, clock %.1f of %.1f s" % (
+               len(big.moves), len(tp._runs), fps, gap, len(tp._run_keys), tp._t, want_t))
     tp.on_cnc_changed()
 
     ui.copper_combo.setCurrentText("near")
@@ -471,6 +491,35 @@ def check_board_panel(app_qt, fc, tmp):
     from shapely.ops import unary_union
     parts = len(getattr(unary_union(outline.solid_geometry), "geoms", [1])) if outline else 0
     record("panel_inside_blank", inside and parts == 3, "3 outlines, all within the margin: %d parts" % parts)
+
+    # Board to Job with no folder, the original boards still loaded: the panel's layers are used
+    bt = fc.board_to_job_tool
+    bt.run()
+    settle(app_qt)
+    fc.collection.set_all_inactive()
+    settle(app_qt)
+    bt.ui.folder_entry.set_value("")
+    bt.ui.out_entry.set_value(os.path.join(tmp, "job_panel"))
+    bt.ui.machine_radio.set_value("mill")
+    bt.on_machine_changed()
+    bt.on_go()
+    wait_for(app_qt, lambda: bt.result is not None, timeout=180)
+    layers = bt.ui.layers_label.text()
+    record("b2j_uses_the_panel", (bt.result or {}).get("ok") and "Top copper: panel-F_Cu" in layers
+           and "Outline: panel-Edge_Cuts" in layers and "Drills: panel-PTH" in layers, layers.replace("\n", " | "))
+    # with objects selected, those are used instead
+    fc.collection.set_active("brd-F_Cu.gbr")
+    settle(app_qt)
+    bt.result = None
+    bt.ui.out_entry.set_value(os.path.join(tmp, "job_selected"))
+    bt.on_go()
+    wait_for(app_qt, lambda: bt.result is not None, timeout=180)
+    layers = bt.ui.layers_label.text()
+    record("b2j_uses_the_selection", "Top copper: brd-F_Cu.gbr" in layers and "Outline: (none)" in layers,
+           layers.replace("\n", " | "))
+    fc.collection.set_all_inactive()
+    bp.run()
+    settle(app_qt)
     record("panel_window_responsive", gap < 1000, "longest freeze %.0f ms" % gap)
 
     # the panel is a normal board: it isolates and drills
@@ -530,6 +579,9 @@ def check_board_panel(app_qt, fc, tmp):
 
 
 def run_tests(app_qt, fc, tmp):
+    want = "PlotCanvasLegacy" if LEGACY else "PlotCanvas"
+    record("engine", (not fc.use_3d_engine) == LEGACY and type(fc.plotcanvas).__name__ == want,
+           type(fc.plotcanvas).__name__)
     for name, text in (("sq.gbr", SQUARE_GBR), ("pads.gbr", PAD_GBR)):
         p = os.path.join(tmp, name)
         open(p, "w").write(text)
@@ -549,6 +601,8 @@ def run_tests(app_qt, fc, tmp):
 def main():
     VisPyPatches.apply_patches()
     app_qt = QtWidgets.QApplication(sys.argv)
+    if LEGACY:
+        force_engine()
     from appMain import App
     fc = App(qapp=app_qt)
     tmp = tempfile.mkdtemp(prefix="features_smoke_")
@@ -571,7 +625,7 @@ def main():
             record("harness", False, "exception")
         finally:
             n_fail = sum(1 for _, ok in RESULTS if not ok)
-            print("\nFEATURES SMOKE: PASS=%d FAIL=%d" % (len(RESULTS) - n_fail, n_fail), flush=True)
+            print("\nFEATURES SMOKE (%s): PASS=%d FAIL=%d" % ("2D" if LEGACY else "3D", len(RESULTS) - n_fail, n_fail), flush=True)
             os._exit(1 if n_fail else 0)
 
     QTimer.singleShot(2500, _go)

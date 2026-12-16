@@ -172,7 +172,7 @@ class ToolBoardToJob(AppTool):
         if folder:
             self._safely(self._load_folder, folder)
         else:
-            self._safely(self._layers_ready, self._loaded_names('gerber'), self._loaded_names('excellon'))
+            self._safely(self._use_loaded)
 
     def on_stop(self):
         if not self._busy:
@@ -184,8 +184,18 @@ class ToolBoardToJob(AppTool):
         else:
             self._abort(_("Stopped."))
 
-    def _loaded_names(self, kind):
-        return [o.obj_options['name'] for o in self.app.collection.get_list() if o.kind == kind]
+    def _use_loaded(self):
+        """No folder: the selected objects, else the Board Panel, else everything loaded."""
+        objs = [(o.obj_options['name'], o.kind) for o in self.app.collection.get_list()]
+        selected = [o.obj_options['name'] for o in self.app.collection.get_selected()]
+        gerbers, excellons, source = bj.pick_loaded(objs, selected)
+        if source == 'several_panels':
+            self._finish(False, _("Several board panels are loaded: select the objects of the one to use "
+                                  "(or delete the others), then press the button again."))
+            return
+        if source == 'panel':
+            self.app.inform.emit(_("Using the board panel's layers (select objects to use others)."))
+        self._layers_ready(gerbers, excellons)
 
     def _load_folder(self, folder):
         from appPlugins.xtool_core.adapter import kicad_layer_files
@@ -393,7 +403,8 @@ class BoardToJobUI:
 
         lbl = FCLabel('%s:' % _("Board folder"))
         lbl.setToolTip(_("A folder of Gerber and drill files (e.g. a KiCad plot folder).\n"
-                         "Empty: use the objects already loaded."))
+                         "Empty: use the objects already loaded - the selected ones when they include\n"
+                         "a top copper layer, else the Board Panel's layers when a panel is loaded, else all."))
         self.folder_entry = FCEntry()
         self.folder_entry.setPlaceholderText(_("empty = loaded objects"))
         self.folder_btn = FCButton('...')

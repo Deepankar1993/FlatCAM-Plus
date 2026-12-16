@@ -18,6 +18,7 @@ Run them with the build virtualenv (the one that has PyQt6/shapely/vispy), from 
 .venv-build\Scripts\python.exe tests\legacy_dxf_smoke.py
 .venv-build\Scripts\python.exe tests\features_smoke.py
 set FC_TEST_LEGACY=1 && .venv-build\Scripts\python.exe tests\legacy_dxf_smoke.py
+set FC_TEST_LEGACY=1 && .venv-build\Scripts\python.exe tests\features_smoke.py
 ```
 
 - **perf_probe.py** — loads a sample Gerber and times the interactive hot paths
@@ -47,7 +48,10 @@ set FC_TEST_LEGACY=1 && .venv-build\Scripts\python.exe tests\legacy_dxf_smoke.py
   recipe fills xTool Job and warns above the M2 limits; Board to Job makes the mill and the xTool job
   from a KiCad-style folder with the window never frozen over 1 s; Toolpath Preview estimates a job's
   time, animates it smoothly and finds a too-narrow gap and a too-thin track; Board Panel puts two
-  different boards on one blank and the panel isolates and drills. Prints `FEATURES SMOKE: PASS=n FAIL=n`.
+  different boards on one blank and the panel isolates and drills; with no folder, Board to Job uses the
+  panel's layers, not the original boards' loaded next to it (or the selected objects). `FC_TEST_LEGACY=1`
+  runs it all on the 2D engine (there the big-job animation needs 3 frames/s, not 10: each 2D frame
+  redraws every loaded object). Prints `FEATURES SMOKE (3D|2D): PASS=n FAIL=n`.
 
 Each script puts the repo root on `sys.path` and `chdir`s to it, so it can be launched
 from anywhere, and exits via `os._exit` so no "Save changes?" dialog appears.

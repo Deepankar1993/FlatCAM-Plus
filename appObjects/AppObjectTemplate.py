@@ -1039,6 +1039,18 @@ class FlatCAMObj(QtCore.QObject):
         self._drawing_tolerance = value if self.units == 'MM' or not self.units else value / 25.4
 
     def delete(self):
+        if not self.app.use_3d_engine:
+            # the 2D engine gives each shape collection its own matplotlib axes: drop this object's,
+            # or every later redraw keeps drawing the axes of every object deleted this session
+            try:
+                fig = self.app.plotcanvas.figure
+                for coll in (getattr(self, 'shapes', None), getattr(self, 'mark_shapes', None),
+                             getattr(self, 'annotation', None)):
+                    ax = getattr(coll, 'axes', None)
+                    if ax is not None and ax in fig.axes:
+                        fig.delaxes(ax)
+            except Exception as e:
+                self.app.log.debug("FlatCAMObj.delete() axes --> %s" % str(e))
         # Free resources
         del self.ui
         del self.obj_options

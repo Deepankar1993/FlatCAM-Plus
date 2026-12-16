@@ -61,6 +61,32 @@ def test_mixed_boards_valid_and_counted():
     assert 0 < pl.used_share(placed, 120, 90) < 1
 
 
+def test_mixed_sizes_fill_the_space_beside_a_big_board():
+    # a 60 x 60 board and eight 40 x 20 boards tile a 100 x 100 blank exactly; rows (shelves)
+    # leave the space above the small boards beside the big one empty and fit only 7 of them
+    boards = [("big", 60, 60, 1), ("small", 40, 20, 8)]
+    shelf = max(len(pl._shelf_pack(boards, 100, 100, 0, 0, True, t)[0]) for t in (False, True))
+    assert shelf < 9
+    placed, missed = pl.pack(boards, 100, 100, spacing=0, margin=0, rotate=True)
+    assert not missed and len(placed) == 9
+    _check_valid(placed, 100, 100, 0, 0)
+
+
+def test_random_layouts_stay_valid():
+    import random
+    rnd = random.Random(7)
+    for _ in range(300):
+        boards = [(k, rnd.uniform(5, 60), rnd.uniform(5, 60), rnd.randint(1, 6)) for k in "ABC"[:rnd.randint(1, 3)]]
+        bw, bh, sp, mg, rot = rnd.uniform(40, 220), rnd.uniform(40, 220), rnd.uniform(0, 4), rnd.uniform(0, 8), rnd.random() < .7
+        placed, missed = pl.pack(boards, bw, bh, spacing=sp, margin=mg, rotate=rot)
+        _check_valid(placed, bw, bh, sp, mg)
+        for key, w, h, n in boards:
+            got = [p for p in placed if p.key == key]
+            assert len(got) + missed.get(key, 0) == n
+            assert all(rot or not p.rotated for p in got)
+            assert all(sorted((p.w, p.h)) == sorted((w, h)) for p in got)
+
+
 def test_placement_matrix_lands_the_board_on_its_box():
     board = box(100, 50, 130, 70)                           # 30 x 20, somewhere off origin
     for rotated in (False, True):

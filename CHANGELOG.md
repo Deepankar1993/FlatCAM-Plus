@@ -8,10 +8,19 @@ CHANGELOG for FlatCAM Evo beta
 
 =================================================
 
+17.12.2026  (Board to Job picks the panel; better panel packing; 2D engine fixes)
+
+- Board to Job with no folder: uses the selected objects when they include a top copper layer, else the Board Panel's layers when a panel is loaded (the original boards loaded next to it are no longer picked by mistake), else every loaded object as before. With several panels loaded it asks you to select the one to use.
+- Board Panel packs mixed board sizes better: besides rows of copies it tries max-rects packing (each copy into the free space it fits best, in several orders) and keeps the layout that fits the most copies, then the most compact one. Example: a 60 x 60 board and eight 40 x 20 boards now fill a 100 x 100 blank (rows fitted 7 of the 8).
+- 2D (legacy) engine: a shape layer's redraw removed old patches but not old lines, so removed shapes stayed on screen and every redraw stacked another copy of each line (the Toolpath Preview trail, measurements ...). Fixed.
+- 2D engine: a deleted object's drawing layers (matplotlib axes) stayed on the figure, so every later redraw also drew them; they are now removed. The overlay layers no longer lay out their (hidden) axis ticks: and overlay layers with nothing on them (most plugins' layers) are skipped. On the test run a full redraw went from 0.44 s to under 0.17 s; the longest freeze making a panel on the 2D engine went from 1.2 s to 0.6 s, Board to Job (xTool) from 0.9 s to 0.3 s.
+- Toolpath Preview: playback follows the clock (x1 is real time even when frames come slower, as on the 2D engine), and a frame that costs more than its slot still leaves a full slot (50 ms) for input before the next.
+- features_smoke.py runs on the 2D engine with FC_TEST_LEGACY=1; new checks: Board to Job uses the panel / the selection, mixed-size packing, 300 random layouts stay valid.
+
 16.12.2026  (Board Panel: several boards on one blank)
 
 - New plugin Board Panel (Plugins menu). Select the Gerber and drill objects of a board in the project list and add it; add as many different boards as you like, each with its number of copies. Set the blank (width, height, margin from the edges, spacing between copies) and whether boards may be turned 90 degrees.
-- Arrange fits the copies on the blank (rows of copies, trying flat and turned rows and keeping whichever fits more), shows them on the canvas and says how many fit and how much of the blank is used; copies that do not fit are named.
+- Arrange fits the copies on the blank (rows of copies, flat and turned, and max-rects packing; the layout fitting the most copies is kept), shows them on the canvas and says how many fit and how much of the blank is used; copies that do not fit are named.
 - Make the panel builds, on a worker thread, one object per layer with every copy in place: panel-F_Cu, panel-Edge_Cuts, panel-PTH ... (KiCad-style names, so xTool Job and the other plugins find them). Like layers of boards from different CAD tools are merged (F_Cu with .GTL, Edge_Cuts with .GKO ...). The panel isolates, drills and cuts out like any board.
 - On the 9-layer test board: 5 copies on a 200 x 150 mm blank made in 0.8 s, window never frozen more than 0.3 s.
 - New pure module appAutomation/panel_layout.py; tests/test_panel_layout.py (headless) and Board Panel checks in features_smoke.py.

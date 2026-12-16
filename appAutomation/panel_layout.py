@@ -31,12 +31,75 @@ class Placement:
 def pack(boards, blank_w, blank_h, spacing=2.0, margin=5.0, rotate=True):
     """``boards``: [(key, w, h, count)]. Returns (placements, not_placed {key: count}).
 
-    shortcut: shelf packing (rows of copies, tallest first), tried with new rows laid flat and
-    turned, keeping whichever places more; not optimal for very mixed sizes - upgrade to a
-    skyline / max-rects packer if panels of many different boards waste space."""
+    Tries shelf packing (rows, laid flat and turned) and max-rects packing (each copy into the
+    free space it fits best, in several orders), and keeps the layout that places the most
+    copies, then the one using the least blank height, then width."""
     tries = [_shelf_pack(boards, blank_w, blank_h, spacing, margin, rotate, tall)
              for tall in ((False, True) if rotate else (False,))]
-    return max(tries, key=lambda t: (len(t[0]), -max([p.y + p.h for p in t[0]] or [0])))
+    for order in _ORDERS:
+        for rule in ("short_side", "bottom_left"):
+            tries.append(_maxrects_pack(boards, blank_w, blank_h, spacing, margin, rotate, order, rule))
+
+    def score(t):
+        pl = t[0]
+        return (len(pl), -max([p.y + p.h for p in pl] or [0]), -max([p.x + p.w for p in pl] or [0]))
+    return max(tries, key=score)
+
+
+_ORDERS = (lambda w, h: -w * h, lambda w, h: -max(w, h), lambda w, h: -h, lambda w, h: -w)
+
+
+def _maxrects_pack(boards, blank_w, blank_h, spacing, margin, rotate, order, rule):
+    """Max-rects packing. Spacing is kept by growing every copy and the free area by ``spacing``
+    on the right and top, so copies never come closer than ``spacing`` and the margin holds."""
+    eps = 1e-9
+    free = [(0.0, 0.0, blank_w - 2 * margin + spacing, blank_h - 2 * margin + spacing)]  # x, y, w, h
+    if free[0][2] <= 0 or free[0][3] <= 0:
+        free = []
+    copies = [(key, c, float(w), float(h)) for key, w, h, count in boards for c in range(int(count))]
+    copies.sort(key=lambda b: order(b[2], b[3]))
+    placed, missed = [], {}
+    for key, c, w, h in copies:
+        best = None
+        for ow, oh, rot in [(w, h, False)] + ([(h, w, True)] if rotate and w != h else []):
+            gw, gh = ow + spacing, oh + spacing
+            for fx, fy, fw, fh in free:
+                if gw <= fw + eps and gh <= fh + eps:
+                    s = (min(fw - gw, fh - gh), max(fw - gw, fh - gh)) if rule == "short_side" \
+                        else (fy + gh, fx)
+                    if best is None or s < best[0]:
+                        best = (s, fx, fy, ow, oh, rot)
+        if best is None:
+            missed[key] = missed.get(key, 0) + 1
+            continue
+        _s, x, y, ow, oh, rot = best
+        placed.append(Placement(key, c, margin + x, margin + y, ow, oh, rot))
+        free = _split_free(free, (x, y, ow + spacing, oh + spacing))
+    return placed, missed
+
+
+def _split_free(free, used):
+    ux, uy, uw, uh = used
+    out = []
+    for fx, fy, fw, fh in free:
+        if ux >= fx + fw or ux + uw <= fx or uy >= fy + fh or uy + uh <= fy:
+            out.append((fx, fy, fw, fh))
+            continue
+        if ux > fx:
+            out.append((fx, fy, ux - fx, fh))
+        if ux + uw < fx + fw:
+            out.append((ux + uw, fy, fx + fw - ux - uw, fh))
+        if uy > fy:
+            out.append((fx, fy, fw, uy - fy))
+        if uy + uh < fy + fh:
+            out.append((fx, uy + uh, fw, fy + fh - uy - uh))
+    # drop free rectangles that lie inside another one
+    return [a for i, a in enumerate(out)
+            if not any(j != i and _inside(a, b) and (a != b or j < i) for j, b in enumerate(out))]
+
+
+def _inside(a, b):
+    return a[0] >= b[0] and a[1] >= b[1] and a[0] + a[2] <= b[0] + b[2] and a[1] + a[3] <= b[1] + b[3]
 
 
 def _shelf_pack(boards, blank_w, blank_h, spacing, margin, rotate, tall_rows):
