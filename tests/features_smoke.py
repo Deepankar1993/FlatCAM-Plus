@@ -1,0 +1,234 @@
+#!/usr/bin/env python3
+"""
+features_smoke.py -- real-App checks for the board-to-job features (branch feat/board-to-job).
+
+  Recipes
+  * Job Automation: picking the built-in mill recipe before Create Plan gives steps with its values
+    (isolation tool, CNC depth/feed/spindle, the cutout's CNC job cutting through the board)
+  * the plan's edited values save as a recipe and read back from the file
+  * xTool Job: picking a laser recipe fills line width/step/gap/kerf and the job.txt speeds/powers;
+    a recipe above the M2 speed limit warns and the export still uses the capped speed
+
+The recipes file is a temporary one; your own recipes are not touched.
+
+    .venv-build\\Scripts\\python.exe tests\\features_smoke.py
+
+Exits via os._exit, so no "Save changes?" dialog appears.
+"""
+
+import os
+import sys
+import tempfile
+import time
+import traceback
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+os.chdir(ROOT)
+
+from PyQt6 import QtWidgets
+from PyQt6.QtCore import QTimer
+
+from appGUI import VisPyPatches
+
+RESULTS = []
+ERRORS = []
+MESSAGES = []
+
+
+def record(name, ok, detail=""):
+    RESULTS.append((name, ok))
+    print("[%-4s] %-44s %s" % ("PASS" if ok else "FAIL", name, detail), flush=True)
+
+
+def settle(app_qt, rounds=4):
+    for _ in range(rounds):
+        flag = [False]
+        QTimer.singleShot(0, lambda: flag.__setitem__(0, True))
+        while not flag[0]:
+            app_qt.processEvents()
+
+
+def wait_for(app_qt, cond, timeout=30):
+    t = time.time()
+    while time.time() - t < timeout and not cond():
+        settle(app_qt)
+    settle(app_qt, 10)
+    return cond()
+
+
+SQUARE_GBR = """%FSLAX26Y26*%
+%MOMM*%
+%ADD10C,0.200000*%
+D10*
+X10000000Y12000000D02*
+X50000000Y12000000D01*
+X50000000Y52000000D01*
+X10000000Y52000000D01*
+X10000000Y12000000D01*
+M02*
+"""
+
+PAD_GBR = """%FSLAX26Y26*%
+%MOMM*%
+%ADD11C,1.600000*%
+%ADD12R,2.000000X1.200000*%
+D11*
+X20000000Y20000000D03*
+X30000000Y40000000D03*
+D12*
+X40000000Y25000000D03*
+M02*
+"""
+
+DRILLS = """M48
+METRIC,TZ
+T1C0.800
+%
+T1
+X20.000Y20.000
+X30.000Y40.000
+M30
+"""
+
+
+def use_temp_recipes(bar, path):
+    from appAutomation.recipes import RecipeStore
+    bar.store = RecipeStore(path)
+    bar.refresh()
+
+
+def check_recipes(app_qt, fc, tmp):
+    from appAutomation import job_model as jm
+    from appAutomation import recipes as rc
+    path = os.path.join(tmp, "recipes.json")
+
+    # ---- Job Automation -------------------------------------------------------------
+    ja = fc.job_automation_tool
+    ja.run()
+    settle(app_qt)
+    ui = ja.ui
+    use_temp_recipes(ui.recipe_bar, path)
+    mill = rc.get_builtin(rc.KIND_MILL)
+    ok = ui.recipe_bar.pick(mill.name)
+    ui.top_combo.set_value("pads")
+    ui.drills_cb.set_value(True)
+    ui.drills_combo.set_value("dr")
+    ui.outline_cb.set_value(True)
+    ui.outline_combo.set_value("sq")
+    ui.units_combo.set_value("MM")
+    ui.outdir_entry.set_value(tmp)
+    ja.job = jm.Job()               # no plan yet: Create asks nothing
+    ja.on_create_from_preset()
+    steps = {}
+    for s in ja.job.steps:
+        steps.setdefault(s.type, []).append(s)
+    iso = steps.get(jm.ISOLATE, [None])[0]
+    cncs = steps.get(jm.CNCJOB, [])
+    drill = steps.get(jm.DRILLCNCJOB, [None])[0]
+    good = (ok and iso is not None and iso.params["dia"] == 0.2 and iso.params["passes"] == 2
+            and len(cncs) == 2 and cncs[0].params["z_cut"] == -0.07
+            and cncs[0].params["spindlespeed"] == 10000 and cncs[1].params["z_cut"] == -1.7
+            and drill is not None and drill.params["drillz"] == -1.8)
+    record("jobauto_recipe_fills_plan", good,
+           "iso %s, cnc z %s" % (iso and iso.params.get("dia"), [c.params.get("z_cut") for c in cncs]))
+
+    ja.on_run()
+    wait_for(app_qt, lambda: False, timeout=1)
+    gcode = sorted(f for f in os.listdir(tmp) if f.endswith(".gcode"))
+    text = open(os.path.join(tmp, gcode[0])).read() if gcode else ""
+    record("jobauto_recipe_plan_runs", len(gcode) == 3 and "S10000" in text,
+           "%s; %s" % (gcode, ui.status_label.text()))
+
+    iso.params["dia"] = 0.25
+    try:
+        r = ja.capture_recipe("Mine · FR4", "Mine", "FR4")
+        ui.recipe_bar.store.put(r)
+        back = rc.RecipeStore(path).get("Mine · FR4")
+        good = back is not None and back.settings[jm.ISOLATE]["dia"] == 0.25 \
+            and back.settings[jm.CUTOUT]["cut_z"] == -1.7
+    except Exception as e:
+        good, back = False, e
+    record("jobauto_plan_saves_as_recipe", good, str(back and getattr(back, "settings", back))[:90])
+
+    # ---- xTool Job ------------------------------------------------------------------
+    xt = fc.xtool_tool
+    xt.run()
+    settle(app_qt)
+    xu = xt.ui
+    use_temp_recipes(xu.recipe_bar, path)
+    xu.gap_entry.set_value(0.30)
+    fc.options['tools_xtool_score_power_min'] = 10.0
+    laser = rc.get_builtin(rc.KIND_LASER)
+    xu.recipe_bar.pick(laser.name)
+    s = xt.settings_from_ui()
+    good = (abs(s.gap - 0.25) < 1e-9 and abs(s.line_width - 0.05) < 1e-9 and abs(s.kerf - 0.02) < 1e-9
+            and s.score_power_min == 85.0 and s.score_speed == 300.0)
+    record("xtool_recipe_fills_settings", good, "gap %s, score %s @ %s" % (s.gap, s.score_speed,
+                                                                         s.score_power_min))
+
+    fast = rc.Recipe.from_laser_values("Fast · test", {"score_speed": 400.0, "gap": 0.22})
+    xu.recipe_bar.store.put(fast)
+    xu.recipe_bar.refresh()
+    n = len(MESSAGES)
+    xu.recipe_bar.pick("Fast · test")
+    settle(app_qt)
+    warned = any("above the M2 maximum" in m for m in MESSAGES[n:])
+    s = xt.settings_from_ui()
+    record("xtool_recipe_over_limit_warns", warned and s.score_speed == 300.0 and abs(s.gap - 0.22) < 1e-9,
+           "warned=%s speed=%s" % (warned, s.score_speed))
+    record("recipe_list_by_kind", [xu.recipe_bar.combo.itemData(i) for i in range(1, xu.recipe_bar.combo.count())]
+           == [r.name for r in rc.RecipeStore(path).all(rc.KIND_LASER)], "")
+
+
+def run_tests(app_qt, fc, tmp):
+    for name, text in (("sq.gbr", SQUARE_GBR), ("pads.gbr", PAD_GBR)):
+        p = os.path.join(tmp, name)
+        open(p, "w").write(text)
+        fc.f_handlers.open_gerber(p, outname=name[:-4])
+    drl = os.path.join(tmp, "dr.drl")
+    open(drl, "w").write(DRILLS)
+    fc.f_handlers.open_excellon(drl, outname="dr")
+    ok = wait_for(app_qt, lambda: len(fc.collection.get_names()) >= 3)
+    record("load", ok, str(fc.collection.get_names()))
+    check_recipes(app_qt, fc, tmp)
+    record("no_exceptions", not ERRORS, "; ".join(ERRORS[:3]))
+
+
+def main():
+    VisPyPatches.apply_patches()
+    app_qt = QtWidgets.QApplication(sys.argv)
+    from appMain import App
+    fc = App(qapp=app_qt)
+    tmp = tempfile.mkdtemp(prefix="features_smoke_")
+    fc.inform.connect(lambda *a: MESSAGES.append(str(a[0]) if a else ""))
+
+    def hook(etype, value, tb):
+        ERRORS.append("%s: %s" % (etype.__name__, value))
+        traceback.print_exception(etype, value, tb)
+
+    keepalive = QTimer()
+    keepalive.timeout.connect(lambda: None)
+    keepalive.start(100)
+
+    def _go():
+        sys.excepthook = hook
+        try:
+            run_tests(app_qt, fc, tmp)
+        except Exception:
+            traceback.print_exc()
+            record("harness", False, "exception")
+        finally:
+            n_fail = sum(1 for _, ok in RESULTS if not ok)
+            print("\nFEATURES SMOKE: PASS=%d FAIL=%d" % (len(RESULTS) - n_fail, n_fail), flush=True)
+            os._exit(1 if n_fail else 0)
+
+    QTimer.singleShot(2500, _go)
+    QTimer.singleShot(300000, lambda: (print("[FAIL] harness hung", flush=True), os._exit(2)))
+    app_qt.exec()
+    os._exit(0)
+
+
+if __name__ == "__main__":
+    main()

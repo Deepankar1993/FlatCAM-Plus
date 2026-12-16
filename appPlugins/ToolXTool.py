@@ -169,6 +169,8 @@ class ToolXTool(AppTool):
 
     def connect_signals_at_init(self):
         ui = self.ui
+        ui.recipe_bar.apply_fn = self.apply_recipe
+        ui.recipe_bar.capture_fn = self.capture_recipe
         for combo in (ui.top_copper_combo, ui.outline_combo):
             combo.currentIndexChanged.connect(self.on_layers_changed)
         ui.flip_method_radio.activated_custom.connect(self.on_registration_mode_changed)
@@ -251,6 +253,33 @@ class ToolXTool(AppTool):
         else:
             self.draw_marks()
             self.update_export_enabled()
+
+    # laser power/speed live in Preferences (job.txt); the line geometry in the panel
+    _RECIPE_OPTION_KEYS = ('engrave_speed', 'engrave_power', 'score_speed', 'score_power_min',
+                           'score_power_max')
+
+    def apply_recipe(self, recipe):
+        vals = recipe.settings
+        for key, entry in (('line_width', self.ui.line_width_entry), ('step', self.ui.step_entry),
+                           ('gap', self.ui.gap_entry), ('kerf', self.ui.kerf_entry)):
+            if key in vals:
+                entry.set_value(float(vals[key]))
+        for key in self._RECIPE_OPTION_KEYS:
+            if key in vals:
+                self.app.options['tools_xtool_' + key] = float(vals[key])
+        problems, settings = self.settings_problems()
+        if settings is not None:
+            # settings_from_ui caps the speeds at the M2 limits: check the recipe's own values
+            for key in ('engrave_speed', 'score_speed'):
+                setattr(settings, key, float(vals.get(key, getattr(settings, key))))
+            problems = settings.validate()
+        for severity, msg in problems:
+            self.app.inform.emit('[%s] %s' % ('ERROR_NOTCL' if severity == 'error' else 'WARNING_NOTCL', msg))
+        self.update_export_enabled()
+
+    def capture_recipe(self, name, machine, material):
+        from appAutomation.recipes import Recipe
+        return Recipe.from_laser_values(name, vars(self.settings_from_ui()), machine, material)
 
     def _set_mark_dia(self, val):
         text = ('%.4f' % val).rstrip('0').rstrip('.')
@@ -1650,6 +1679,13 @@ class XToolUI:
 
         # ---------------------------------------------------------------- laser
         grid = section(_("Laser (xTool)"), _("Isolation line geometry."))
+        from appPlugins.recipe_bar import RecipeBar
+        from appAutomation.recipes import KIND_LASER
+        # its apply/capture functions are set by the plugin
+        self.recipe_bar = RecipeBar(app, KIND_LASER, apply_fn=lambda r: None, capture_fn=lambda *a: None)
+        self.recipe_bar.setToolTip(_("Saved laser settings for one machine and material: line width, step,\n"
+                                     "gap, kerf, and the engrave/score speed and power written to job.txt."))
+        grid.addWidget(self.recipe_bar, 0, 0, 1, 2)
         self.line_width_entry = spin(0.001, 5.0, 0.01)
         self.step_entry = spin(0.001, 5.0, 0.01)
         self.gap_entry = spin(0.001, 5.0, 0.01)

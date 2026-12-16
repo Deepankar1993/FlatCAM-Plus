@@ -16,6 +16,7 @@ Run them with the build virtualenv (the one that has PyQt6/shapely/vispy), from 
 .venv-build\Scripts\python.exe tests\xtool_smoke.py
 .venv-build\Scripts\python.exe tests\ui_speed_smoke.py
 .venv-build\Scripts\python.exe tests\legacy_dxf_smoke.py
+.venv-build\Scripts\python.exe tests\features_smoke.py
 set FC_TEST_LEGACY=1 && .venv-build\Scripts\python.exe tests\legacy_dxf_smoke.py
 ```
 
@@ -41,6 +42,9 @@ set FC_TEST_LEGACY=1 && .venv-build\Scripts\python.exe tests\legacy_dxf_smoke.py
   `FC_TEST_LEGACY=1` (forced in memory, saved settings untouched): load and plot a Gerber and an
   Excellon, Move to Origin, open every plugin, export a Geometry to DXF and import it back as Geometry
   and as Gerber, and a project round trip. Prints `LEGACY/DXF SMOKE (2D|3D): PASS=n FAIL=n`.
+- **features_smoke.py** — the board-to-job features on the real App, with a temporary recipes file:
+  a mill recipe fills a Job Automation plan (and the plan runs), the plan saves back as a recipe, a laser
+  recipe fills xTool Job and warns above the M2 limits. Prints `FEATURES SMOKE: PASS=n FAIL=n`.
 
 Each script puts the repo root on `sys.path` and `chdir`s to it, so it can be launched
 from anywhere, and exits via `os._exit` so no "Save changes?" dialog appears.

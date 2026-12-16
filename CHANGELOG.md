@@ -8,6 +8,12 @@ CHANGELOG for FlatCAM Evo beta
 
 =================================================
 
+16.12.2026  (saved recipes per machine and material)
+
+- Recipes: Job Automation and xTool Job have a Recipe list. A mill recipe holds the isolation tool, passes and overlap, the CNC depth, travel height, feeds and spindle speed, the drilling depth/feed and the cutout tool, tabs and through-board depth; a laser recipe holds the xTool line width, step, gap, kerf and the engrave/score speed and power. Picking a recipe fills in its values (in Job Automation also the steps of an existing plan); the ⋯ menu saves the current values as 'Machine · Material', deletes, imports and exports recipes.
+- Recipes are stored in millimetres in recipes.json in the FlatCAM settings folder and converted when the project is in inches. Two built-in starting points (3018 GRBL on FR4, xTool M2 10 W on FR4 copper); a recipe of your own with the same name replaces the built-in one. A laser recipe above the M2 speed limits warns and is capped as before.
+- New tests: tests/test_recipes.py (headless), tests/features_smoke.py (real App).
+
 16.12.2026  (opening files without freezing the window; legacy 2D engine fixed)
 
 - Gerber and Excellon files are parsed in the helper processes instead of on worker threads; the parse no longer competes with the window for Python's GIL, so the window keeps responding while a board loads (longest freeze while opening a 9-layer board: about 1.3-1.6 s before, about 0.2-0.25 s now). Only the data the parse produced is copied onto the object. If a helper is not available, is replaced by New Project, or Stop is pressed, the file is parsed on the worker thread as before.

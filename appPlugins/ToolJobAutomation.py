@@ -144,6 +144,8 @@ class ToolJobAutomation(AppTool):
         self._set_quickstart_collapsed(bool(self.job.steps))
 
     def connect_signals_at_init(self):
+        self.ui.recipe_bar.apply_fn = self.apply_recipe
+        self.ui.recipe_bar.capture_fn = self.capture_recipe
         self.ui.top_import_btn.clicked.connect(lambda: self._import(self.app.f_handlers.open_gerber, True))
         self.ui.drills_import_btn.clicked.connect(lambda: self._import(self.app.f_handlers.open_excellon, False))
         self.ui.outline_import_btn.clicked.connect(lambda: self._import(self.app.f_handlers.open_gerber, True))
@@ -257,6 +259,9 @@ class ToolJobAutomation(AppTool):
             return
         job.units = self.ui.units_combo.currentText()
         self.job = job
+        recipe = self.ui.recipe_bar.current()
+        if recipe is not None:
+            recipe.apply_to_job(job)
         self._normalize_steps()
         self.build_table()
         self._clear_step_form()
@@ -264,6 +269,22 @@ class ToolJobAutomation(AppTool):
         self.ui.status_label.setText(_("Created %d steps. Select a step to edit it.")
                                      % len(self.job.enabled_steps()))
         self.app.inform.emit('[success] %s' % _("Plan created. You can now edit each step."))
+
+    def apply_recipe(self, recipe):
+        """Write a mill recipe's values into the current plan (a new plan gets them on Create)."""
+        if not self.job.steps:
+            self.ui.status_label.setText(_("Recipe '%s' will be used when you create the plan.") % recipe.name)
+            return
+        recipe.apply_to_job(self.job)
+        self.build_table()
+        self._clear_step_form()
+        self.ui.status_label.setText(_("Recipe '%s' applied to the plan.") % recipe.name)
+
+    def capture_recipe(self, name, machine, material):
+        from appAutomation.recipes import Recipe
+        if not self.job.steps:
+            raise ValueError(_("Create a plan first: the recipe is taken from its step values."))
+        return Recipe.from_job(name, self.job, machine, material)
 
     def _normalize_steps(self):
         """Fill each step with its schema defaults so it is fully specified and the
@@ -789,6 +810,12 @@ class JobAutomationUI:
         title = FCLabel("%s" % self.pluginName, size=16, bold=True)
         title.setToolTip(_("Build and run a full board pipeline from loaded objects."))
         self.layout.addWidget(title)
+
+        # ---- Recipe: machine/material values for every step ----------------
+        from appPlugins.recipe_bar import RecipeBar
+        from appAutomation.recipes import KIND_MILL
+        self.recipe_bar = RecipeBar(app, KIND_MILL, apply_fn=lambda r: None, capture_fn=lambda *a: None)
+        self.layout.addWidget(self.recipe_bar)
 
         # ---- Quick start (collapsible once a plan exists) -----------------
         self.quickstart_toggle_btn = FCButton('%s' % _("▾ Quick Start"), bold=True)

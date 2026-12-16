@@ -24,6 +24,7 @@ MODULES = [
     "test_xtool_adapter",
     "test_xtool_export_helpers",
     "test_quick_plugins",
+    "test_recipes",
 ]
 
 
