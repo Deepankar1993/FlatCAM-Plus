@@ -8,6 +8,13 @@ CHANGELOG for FlatCAM Evo beta
 
 =================================================
 
+16.12.2026  (Toolpath Preview: run time, animated run, copper check)
+
+- New plugin Toolpath Preview (Plugins menu). Pick a CNC job: it reads the G-code on a worker thread and shows the estimated run time (cutting, rapid moves at your machine's rapid rate, dwells), lengths and plunges. Arcs (G2/G3 by I/J or R), inch and relative moves are understood; acceleration is not counted.
+- Play / Pause / Restart animate the tool along the job on the canvas (red while cutting, green above the board) at x1 to x500, with a slider to jump anywhere; the cut so far is drawn behind it.
+- Copper check: for a copper layer and the bit (the CNC job's tool) or laser beam (xTool Job's line width), marks where copper areas are closer than the tool can cut between and where tracks are thinner than a set width; click a line in the list to go there. Runs on a worker thread (the 9-layer test board's top copper: under 0.2 s).
+- New pure modules appAutomation/toolpath.py and appAutomation/track_check.py; tests/test_toolpath.py (headless) and Toolpath Preview checks in features_smoke.py.
+
 16.12.2026  (Board to Job: one click from board files to machine files)
 
 - New plugin Board to Job (Plugins menu): pick a folder of board files (e.g. a KiCad plot folder; empty = the objects already loaded), Mill or Laser (xTool) and a recipe, then Make the Job. The layers are found from the file names and shown.

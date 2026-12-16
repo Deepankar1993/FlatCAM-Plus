@@ -1048,6 +1048,7 @@ class App(QtCore.QObject):
         self.laser_tool = None
         self.xtool_tool = None
         self.board_to_job_tool = None
+        self.toolpath_preview_tool = None
         self.paste_tool = None
         self.calculator_tool = None
         self.job_automation_tool = None
@@ -1746,6 +1747,10 @@ class App(QtCore.QObject):
         self.board_to_job_tool.install(icon=QtGui.QIcon(self.resource_location + '/cutpath32.png'),
                                        pos=self.ui.menu_plugins, separator=False)
 
+        self.toolpath_preview_tool = ToolToolpathPreview(self)
+        self.toolpath_preview_tool.install(icon=QtGui.QIcon(self.resource_location + '/preview32.png'),
+                                           pos=self.ui.menu_plugins, separator=False)
+
         self.sub_tool = ToolSub(self)
         self.sub_tool.install(icon=QtGui.QIcon(self.resource_location + '/sub32.png'),
                               pos=self.ui.menu_plugins, separator=True)
@@ -1857,6 +1862,7 @@ class App(QtCore.QObject):
             self.job_automation_tool,
             self.xtool_tool,
             self.board_to_job_tool,
+            self.toolpath_preview_tool,
             self.rules_tool,
             self.sub_tool,
             self.move_tool,

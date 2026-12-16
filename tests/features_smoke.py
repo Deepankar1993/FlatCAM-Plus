@@ -316,6 +316,80 @@ def check_board_to_job(app_qt, fc, tmp):
            ui.status_label.text())
 
 
+# two 1.6 mm pads 0.1 mm apart, and a 0.1 mm track: too close / too thin for a 0.2 mm tool
+NEAR_GBR = """%FSLAX26Y26*%
+%MOMM*%
+%ADD11C,1.600000*%
+%ADD13C,0.100000*%
+D11*
+X10000000Y10000000D03*
+X11700000Y10000000D03*
+D13*
+X10000000Y20000000D02*
+X20000000Y20000000D01*
+M02*
+"""
+
+
+def check_toolpath_preview(app_qt, fc, tmp):
+    p = os.path.join(tmp, "near.gbr")
+    open(p, "w").write(NEAR_GBR)
+    fc.f_handlers.open_gerber(p, outname="near")
+    wait_for(app_qt, lambda: fc.collection.get_by_name("near") is not None)
+    tp = fc.toolpath_preview_tool
+    tp.run()
+    settle(app_qt)
+    ui = tp.ui
+    record("tp_opens", fc.ui.plugin_scroll_area.widget() is tp, "")
+
+    ui.cnc_combo.setCurrentText("brd-F_Cu_iso_cnc")
+    tp.on_cnc_changed()
+    wait_for(app_qt, lambda: tp.tp is not None, timeout=30)
+    est = tp.tp.estimate(tp._rapid()) if tp.tp else {}
+    record("tp_estimate", tp.tp is not None and est.get("total_s", 0) > 0
+           and "Estimated run time" in ui.time_label.text(),
+           "total %.1f s, cut %.0f mm, rapid %.0f mm, plunges %d" % (
+               est.get("total_s", 0), est.get("cut_mm", 0), est.get("rapid_mm", 0), est.get("plunges", 0)))
+
+    hb = Heartbeat()
+    hb.start()
+    ui.speed_combo.setCurrentIndex(4)       # x500
+    tp.on_play()
+    t0 = time.perf_counter()
+    while time.perf_counter() - t0 < 1.5:
+        app_qt.processEvents()
+    gap = hb.stop()
+    moved = tp._t > 0 and ui.slider.value() > 0
+    record("tp_animation_runs", moved, "t=%.1f s slider=%d" % (tp._t, ui.slider.value()))
+    record("tp_animation_responsive", gap < 300, "longest freeze %.0f ms" % gap)
+    if tp._timer.isActive():
+        tp.on_play()
+
+    ui.copper_combo.setCurrentText("near")
+    ui.tool_radio.set_value("bit")
+    ui.width_entry.set_value(0.2)
+    ui.min_track_entry.set_value(0.15)
+    tp.on_check()
+    wait_for(app_qt, lambda: ui.check_btn.isEnabled(), timeout=30)
+    kinds = sorted(k for k, _s in tp._spots)
+    record("tp_gap_and_thin_found", kinds == ["gap", "thin"] and ui.spot_list.count() == 2,
+           "%s | %s" % (kinds, ui.check_label.text()[:160]))
+    ui.spot_list.setCurrentRow(0)
+
+    ui.width_entry.set_value(0.05)
+    ui.min_track_entry.set_value(0.05)
+    tp.on_check()
+    wait_for(app_qt, lambda: ui.check_btn.isEnabled(), timeout=30)
+    record("tp_clean_with_thin_tool", tp._spots == [] and "No copper" in ui.check_label.text(),
+           ui.check_label.text()[:160])
+
+    ui.tool_radio.set_value("beam")
+    tp.on_tool_kind()
+    record("tp_beam_width_from_xtool", abs(ui.width_entry.get_value()
+                                          - float(fc.options["tools_xtool_line_width"])) < 1e-6,
+           str(ui.width_entry.get_value()))
+
+
 def run_tests(app_qt, fc, tmp):
     for name, text in (("sq.gbr", SQUARE_GBR), ("pads.gbr", PAD_GBR)):
         p = os.path.join(tmp, name)
@@ -328,6 +402,7 @@ def run_tests(app_qt, fc, tmp):
     record("load", ok, str(fc.collection.get_names()))
     check_recipes(app_qt, fc, tmp)
     check_board_to_job(app_qt, fc, tmp)
+    check_toolpath_preview(app_qt, fc, tmp)
     record("no_exceptions", not ERRORS, "; ".join(ERRORS[:3]))
 
 
