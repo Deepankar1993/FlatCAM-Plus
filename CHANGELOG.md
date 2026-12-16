@@ -8,6 +8,14 @@ CHANGELOG for FlatCAM Evo beta
 
 =================================================
 
+16.12.2026  (Board to Job: one click from board files to machine files)
+
+- New plugin Board to Job (Plugins menu): pick a folder of board files (e.g. a KiCad plot folder; empty = the objects already loaded), Mill or Laser (xTool) and a recipe, then Make the Job. The layers are found from the file names and shown.
+- Mill: loads only the top copper, outline and drill files and writes isolation, drilling and cutout G-code with the recipe's values (one-sided; a bottom copper layer is reported as not milled). Only the objects the job made are drawn afterwards, on worker threads.
+- Laser: fills xTool Job with the folder's layers and the laser recipe and runs its export (SVGs, job.txt, laser sheet PDF, drilling/outline files). xTool Job reports the end of every export (export_done_sig).
+- On the 9-layer test board: milling job 2.6-3.2 s with the window never frozen longer than about 0.36 s; xTool job about 11 s, the longest freezes (about 0.6 s) while its 9 layers load.
+- New tests: tests/test_board_job.py (headless); features_smoke.py checks both machines, the layers found and the window staying responsive.
+
 16.12.2026  (saved recipes per machine and material)
 
 - Recipes: Job Automation and xTool Job have a Recipe list. A mill recipe holds the isolation tool, passes and overlap, the CNC depth, travel height, feeds and spindle speed, the drilling depth/feed and the cutout tool, tabs and through-board depth; a laser recipe holds the xTool line width, step, gap, kerf and the engrave/score speed and power. Picking a recipe fills in its values (in Job Automation also the steps of an existing plan); the ⋯ menu saves the current values as 'Machine · Material', deletes, imports and exports recipes.

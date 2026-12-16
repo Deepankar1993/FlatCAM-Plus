@@ -44,7 +44,8 @@ set FC_TEST_LEGACY=1 && .venv-build\Scripts\python.exe tests\legacy_dxf_smoke.py
   and as Gerber, and a project round trip. Prints `LEGACY/DXF SMOKE (2D|3D): PASS=n FAIL=n`.
 - **features_smoke.py** — the board-to-job features on the real App, with a temporary recipes file:
   a mill recipe fills a Job Automation plan (and the plan runs), the plan saves back as a recipe, a laser
-  recipe fills xTool Job and warns above the M2 limits. Prints `FEATURES SMOKE: PASS=n FAIL=n`.
+  recipe fills xTool Job and warns above the M2 limits; Board to Job makes the mill and the xTool job
+  from a KiCad-style folder with the window never frozen over 1 s. Prints `FEATURES SMOKE: PASS=n FAIL=n`.
 
 Each script puts the repo root on `sys.path` and `chdir`s to it, so it can be launched
 from anywhere, and exits via `os._exit` so no "Save changes?" dialog appears.

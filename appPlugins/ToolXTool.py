@@ -68,6 +68,8 @@ class ToolXTool(AppTool):
     cnc_phase_sig = QtCore.pyqtSignal(object, object, object)
     # the worker failed before the CNC phase: re-enable the export buttons on the GUI thread
     export_failed_sig = QtCore.pyqtSignal()
+    # every export ends with one of these: the _finish_export result, or {'error': message}
+    export_done_sig = QtCore.pyqtSignal(object)
     # background mark placement finished: result dict back to the GUI thread
     marks_ready_sig = QtCore.pyqtSignal(object)
 
@@ -203,6 +205,7 @@ class ToolXTool(AppTool):
         ui.export_tests_button.clicked.connect(self.on_export_tests)
         self.cnc_phase_sig.connect(self._on_cnc_phase)
         self.export_failed_sig.connect(lambda: self._set_busy(False))
+        self.export_failed_sig.connect(lambda: self.export_done_sig.emit({'error': _("xTool export failed")}))
         self.marks_ready_sig.connect(self._on_marks_ready)
 
     # ------------------------------------------------------------- UI loading
@@ -308,12 +311,14 @@ class ToolXTool(AppTool):
                 return obj
         return None
 
-    def refresh_layer_combos(self, *args, guess=False, suggest=True):
-        """Repopulate the layer combos from the project; keep selections that still exist."""
+    def refresh_layer_combos(self, *args, guess=False, suggest=True, among=None):
+        """Repopulate the layer combos from the project; keep selections that still exist.
+        ``among``: guess the layers from these object names only (e.g. one board's files)."""
         ui = self.ui
         gerbers = [o.obj_options['name'] for o in self._objects('gerber')]
         excellons = [o.obj_options['name'] for o in self._objects('excellon')]
-        guessed = guess_layers(gerbers, excellons) if guess else {}
+        guessed = guess_layers([n for n in gerbers if among is None or n in among],
+                               [n for n in excellons if among is None or n in among]) if guess else {}
 
         was_loading = self._loading
         self._loading = True
@@ -738,6 +743,8 @@ class ToolXTool(AppTool):
             if 'error' not in res:
                 self._export_ready = True
                 self.on_export()
+            else:
+                self.export_done_sig.emit({'error': res['error']})
 
     def on_suggest_marks_async(self, *args, force=False):
         """on_suggest_marks for UI events: the placement runs on a worker thread."""
@@ -1242,6 +1249,7 @@ class ToolXTool(AppTool):
             job = self.collect_export_job(fresh=True)
         except ValueError as err:
             self.app.inform.emit('[ERROR_NOTCL] %s' % str(err))
+            self.export_done_sig.emit({'error': str(err)})
             return
         self.app.inform.emit(_("Exporting the xTool job ..."))
         self._set_busy(True)
@@ -1303,8 +1311,10 @@ class ToolXTool(AppTool):
                                                                '  |  '.join(warnings)))
         else:
             self.app.inform.emit('[success] %s: %s' % (_("xTool job exported to"), folder))
-        return {'folder': folder, 'files': sorted(list(result.files) + written), 'warnings': warnings,
+        done = {'folder': folder, 'files': sorted(list(result.files) + written), 'warnings': warnings,
                 'cnc_error': cnc_error}
+        self.export_done_sig.emit(done)
+        return done
 
     @staticmethod
     def _write_text(path, text):

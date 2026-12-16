@@ -9,6 +9,13 @@ features_smoke.py -- real-App checks for the board-to-job features (branch feat/
   * xTool Job: picking a laser recipe fills line width/step/gap/kerf and the job.txt speeds/powers;
     a recipe above the M2 speed limit warns and the export still uses the capped speed
 
+  Board to Job
+  * a KiCad-style folder (F_Cu, an empty B_Cu, Edge_Cuts, PTH) is loaded and its layers found
+  * Mill + recipe: isolation, drilling and cutout G-code with the recipe's values
+  * Laser + recipe: the xTool job (SVGs, job.txt) is written
+  * the window keeps responding during each run (longest freeze under 1 s)
+  * a missing board folder is refused
+
 The recipes file is a temporary one; your own recipes are not touched.
 
     .venv-build\\Scripts\\python.exe tests\\features_smoke.py
@@ -185,6 +192,81 @@ def check_recipes(app_qt, fc, tmp):
            == [r.name for r in rc.RecipeStore(path).all(rc.KIND_LASER)], "")
 
 
+class Heartbeat:
+    """The longest time the GUI thread went without running a 10 ms timer (window frozen)."""
+    def __init__(self):
+        self.timer = QTimer()
+        self.timer.timeout.connect(self._tick)
+        self.last, self.max_gap = None, 0.0
+
+    def _tick(self):
+        now = time.perf_counter()
+        if self.last is not None:
+            self.max_gap = max(self.max_gap, now - self.last)
+        self.last = now
+
+    def start(self):
+        self.last, self.max_gap = None, 0.0
+        self.timer.start(10)
+
+    def stop(self):
+        self.timer.stop()
+        return self.max_gap * 1000.0
+
+
+def check_board_to_job(app_qt, fc, tmp):
+    from appAutomation import recipes as rc
+    board = os.path.join(tmp, "kicad")
+    os.makedirs(board)
+    for name, text in (("brd-F_Cu.gbr", PAD_GBR), ("brd-Edge_Cuts.gbr", SQUARE_GBR),
+                       ("brd-B_Cu.gbr", "%FSLAX26Y26*%\n%MOMM*%\nM02*\n"), ("brd-PTH.drl", DRILLS)):
+        open(os.path.join(board, name), "w").write(text)
+    bt = fc.board_to_job_tool
+    bt.run()
+    settle(app_qt)
+    ui = bt.ui
+    path = os.path.join(tmp, "recipes.json")
+    use_temp_recipes(ui.mill_recipes, path)
+    use_temp_recipes(ui.laser_recipes, path)
+    record("b2j_opens", fc.ui.plugin_scroll_area.widget() is bt, "")
+
+    hb = Heartbeat()
+    for machine, recipe in (("mill", rc.get_builtin(rc.KIND_MILL)), ("laser", rc.get_builtin(rc.KIND_LASER))):
+        ui.folder_entry.set_value(board)
+        ui.out_entry.set_value(os.path.join(tmp, "job_" + machine))
+        ui.machine_radio.set_value(machine)
+        bt.on_machine_changed()
+        (ui.laser_recipes if machine == "laser" else ui.mill_recipes).pick(recipe.name)
+        hb.start()
+        t0 = time.perf_counter()
+        bt.on_go()
+        done = wait_for(app_qt, lambda: bt.result is not None, timeout=180)
+        gap = hb.stop()
+        res = bt.result or {}
+        out = os.path.join(tmp, "job_" + machine)
+        files = sorted(os.path.relpath(os.path.join(d, f), out).replace(os.sep, "/")
+                       for d, _s, fs in os.walk(out) for f in fs)
+        if machine == "mill":
+            good = done and res.get("ok") and files == ["brd-Edge_Cuts_cutout.gcode", "brd-F_Cu_iso.gcode",
+                                                         "brd-PTH_drill.gcode"]
+            text = open(os.path.join(out, "brd-F_Cu_iso.gcode")).read() if good else ""
+            good = good and "S10000" in text
+        else:
+            good = done and res.get("ok") and any(f.endswith(".svg") for f in files) \
+                and any(f.endswith("job.txt") for f in files)
+        record("b2j_%s_job" % machine, bool(good), "%.1f s, %s; %s" % (
+            time.perf_counter() - t0, files[:6], res.get("message", "")[:80]))
+        record("b2j_%s_window_responsive" % machine, gap < 1000.0, "longest freeze %.0f ms" % gap)
+    layers = ui.layers_label.text()
+    record("b2j_layers_found", "brd-F_Cu.gbr" in layers and "brd-Edge_Cuts.gbr" in layers
+           and "brd-PTH.drl" in layers and "Bottom copper: (none)" in layers, layers.replace("\n", " | "))
+
+    ui.folder_entry.set_value(os.path.join(tmp, "nope"))
+    bt.on_go()
+    record("b2j_bad_folder_refused", not bt._busy and "does not exist" in ui.status_label.text(),
+           ui.status_label.text())
+
+
 def run_tests(app_qt, fc, tmp):
     for name, text in (("sq.gbr", SQUARE_GBR), ("pads.gbr", PAD_GBR)):
         p = os.path.join(tmp, name)
@@ -196,6 +278,7 @@ def run_tests(app_qt, fc, tmp):
     ok = wait_for(app_qt, lambda: len(fc.collection.get_names()) >= 3)
     record("load", ok, str(fc.collection.get_names()))
     check_recipes(app_qt, fc, tmp)
+    check_board_to_job(app_qt, fc, tmp)
     record("no_exceptions", not ERRORS, "; ".join(ERRORS[:3]))
 
 
