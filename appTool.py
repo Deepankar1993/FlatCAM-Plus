@@ -6,6 +6,8 @@
 # MIT Licence                                              #
 # ########################################################## ##
 
+import functools
+
 from PyQt6 import QtGui, QtWidgets, QtCore
 from shapely import Polygon, LineString
 
@@ -18,10 +20,35 @@ if '_' not in builtins.__dict__:
     _ = gettext.gettext
 
 
+def _open_only(run):
+    """Wrap a plugin's run(): a click on a plugin that is already open does nothing (it used to close it),
+    and a busy cursor shows while the plugin opens."""
+    default_toggle = (run.__defaults__ or (True,))[0]
+
+    @functools.wraps(run)
+    def wrapper(self, *args, **kwargs):
+        toggle = kwargs.get('toggle', args[0] if args else default_toggle)
+        if toggle and self.is_open():
+            return
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
+        try:
+            return run(self, *args, **kwargs)
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
+    return wrapper
+
+
 class AppTool(QtWidgets.QWidget):
 
     pluginName = "FlatCAM Generic Tool"
     plugin_tooltip = ""
+    # panel plugins only open on click; mode tools (Distance, Move) set this False to keep their on/off toggle
+    open_only = True
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        if cls.__module__.startswith('appPlugins.') and cls.open_only and 'run' in cls.__dict__:
+            cls.run = _open_only(cls.__dict__['run'])
 
     def __init__(self, app, parent=None):
         """
@@ -83,7 +110,53 @@ class AppTool(QtWidgets.QWidget):
         if separator is True:
             pos.addSeparator()
 
-        self.menuAction.triggered.connect(lambda: self.run(toggle=True))
+        self.menuAction.triggered.connect(self.on_menu_open)
+
+    def on_menu_open(self):
+        """Menu / Quick Plugins click: show the busy cursor now, open once the menu has closed.
+        Clicks that arrive while the open is pending are ignored."""
+        if getattr(self, '_open_pending', False):
+            return
+        self._open_pending = True
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
+
+        def do_open():
+            try:
+                self.run(toggle=True)
+            finally:
+                self._open_pending = False
+                QtWidgets.QApplication.restoreOverrideCursor()
+        QtCore.QTimer.singleShot(0, do_open)
+
+    def needs_ui_rebuild(self):
+        """Plugin panels are built once and reused (set_tool_ui only resets their values); they are
+        rebuilt when units or precision change, which are fixed into a panel when it is built."""
+        key = (str(getattr(self.app, 'app_units', '')).upper(), self.app.decimals)
+        if getattr(self, '_ui_built_key', None) == key:
+            return False
+        self._ui_built_key = key
+        return True
+
+    def mark_ui_built(self):
+        """For plugins whose __init__ already built and connected their panel."""
+        self._ui_built_key = (str(getattr(self.app, 'app_units', '')).upper(), self.app.decimals)
+
+    @staticmethod
+    def connect_once(signal, slot):
+        """Connect unless already connected (set_tool_ui runs on every open of a reused panel)."""
+        try:
+            signal.connect(slot, QtCore.Qt.ConnectionType.UniqueConnection)
+        except TypeError:
+            pass
+
+    def is_open(self):
+        """True when this plugin is the one shown in a visible, focused Plugin tab."""
+        ui = self.app.ui
+        try:
+            return (ui.plugin_scroll_area.widget() is self and ui.notebook.indexOf(ui.plugin_tab) != -1 and
+                    ui.notebook.currentWidget() is ui.plugin_tab and ui.splitter.sizes()[0] > 0)
+        except (AttributeError, RuntimeError):
+            return False
 
     def run(self):
 

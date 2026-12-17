@@ -1,8 +1,7 @@
 
 from PyQt6 import QtWidgets
-from camlib import Geometry, arc, arc_angle, ApertureMacro, grace, flatten_shapely_geometry
+from camlib import Geometry, arc, arc_angle, ApertureMacro, grace, flatten_shapely_geometry, translate_many
 
-from appParsers.ParseDXF import getdxfgeo
 from appParsers.ParseSVG import svgparselength, getsvggeo, svgparse_viewbox
 
 import numpy as np
@@ -15,7 +14,6 @@ from shapely import box as shply_box
 from shapely import LinearRing, MultiLineString, LineString, Polygon, MultiPolygon, Point, prepare, is_prepared
 
 from lxml import etree as ET
-import ezdxf
 import logging
 import re
 import sys
@@ -2083,6 +2081,9 @@ class Gerber(Geometry):
 
         self.multigeo = True
 
+        # ezdxf is imported on first use (it costs ~0.5 s at startup)
+        import ezdxf
+        from appParsers.ParseDXF import getdxfgeo
         # Parse into list of shapely objects
         dxf = ezdxf.readfile(filename)
         geos = getdxfgeo(dxf)
@@ -2304,53 +2305,16 @@ class Gerber(Geometry):
         if dx == 0 and dy == 0:
             return
 
-        # variables to display the percentage of work done
-        if isinstance(self.solid_geometry, (MultiPolygon, MultiLineString)):
-            self.geo_len = len(self.solid_geometry.geoms)
-        elif isinstance(self.solid_geometry, list):
-            self.geo_len = len(self.solid_geometry)
-        elif isinstance(self.solid_geometry, Polygon):
-            self.geo_len = 1
-        else:
-            self.geo_len = 0
-
-        self.old_disp_number = 0
-        self.el_count = 0
-
-        def offset_geom(obj):
-            if type(obj) is list:
-                new_obj = []
-                for g in obj:
-                    new_obj.append(offset_geom(g))
-                return new_obj
-            else:
-                try:
-                    self.el_count += 1
-                    disp_number = int(np.interp(self.el_count, [0, self.geo_len], [0, 99]))
-                    if self.old_disp_number < disp_number <= 100:
-                        self.app.proc_container.update_view_text(' %d%%' % disp_number)
-                        self.old_disp_number = disp_number
-
-                    return affinity.translate(obj, xoff=dx, yoff=dy)
-                except AttributeError:
-                    return obj
-
-        # ## Solid geometry
-        self.solid_geometry = offset_geom(self.solid_geometry)
-        self.follow_geometry = offset_geom(self.follow_geometry)
-
-        # we need to offset the geometry stored in the Gerber apertures, too
         try:
-            for apid in self.tools:
-                if 'geometry' in self.tools[apid]:
-                    for geo_el in self.tools[apid]['geometry']:
-                        if 'solid' in geo_el:
-                            geo_el['solid'] = offset_geom(geo_el['solid'])
-                        if 'follow' in geo_el:
-                            geo_el['follow'] = offset_geom(geo_el['follow'])
-                        if 'clear' in geo_el:
-                            geo_el['clear'] = offset_geom(geo_el['clear'])
-
+            # solid, follow and every aperture's geometry move in one vectorised call
+            slots = [(geo_el, k) for apid in self.tools if 'geometry' in self.tools[apid]
+                     for geo_el in self.tools[apid]['geometry'] for k in ('solid', 'follow', 'clear')
+                     if k in geo_el]
+            moved = translate_many([self.solid_geometry, self.follow_geometry] + [g[k] for g, k in slots],
+                                   dx, dy)
+            self.solid_geometry, self.follow_geometry = moved[0], moved[1]
+            for (geo_el, k), geo in zip(slots, moved[2:]):
+                geo_el[k] = geo
         except Exception as e:
             self.app.log.error('ParseGerber.Gerber.offset() Exception --> %s' % str(e))
             return 'fail'

@@ -6,7 +6,6 @@
 # MIT Licence                                              #
 # ##########################################################
 
-from OpenGL import GLU
 
 
 class GLUTess:
@@ -47,6 +46,9 @@ class GLUTess:
             Array of triangle vertex indices [t0i0, t0i1, t0i2, t1i0, t1i1, ... ]
             Array of polygon points [(x0, y0), (x1, y1), ... ]
         """
+        # PyOpenGL's GLU is imported on first use: importing it costs ~0.4-1.4 s at startup
+        from OpenGL import GLU
+
         # Create tessellation object
         tess = GLU.gluNewTess()
 

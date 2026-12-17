@@ -43,6 +43,7 @@ class ToolEtchCompensation(AppTool):
         self.ui = EtchUI(layout=self.layout, app=self.app)
         self.pluginName = self.ui.pluginName
         self.connect_signals_at_init()
+        self.mark_ui_built()
 
     def install(self, icon=None, separator=None, **kwargs):
         AppTool.install(self, icon, separator, shortcut='', **kwargs)
@@ -112,10 +113,12 @@ class ToolEtchCompensation(AppTool):
         self.ui.mils_entry.textChanged.connect(self.on_mils_conversion)
 
     def set_tool_ui(self):
-        self.clear_ui(self.layout)
-        self.ui = EtchUI(layout=self.layout, app=self.app)
-        self.pluginName = self.ui.pluginName
-        self.connect_signals_at_init()
+        rebuilt = self.needs_ui_rebuild()
+        if rebuilt:
+            self.clear_ui(self.layout)
+            self.ui = EtchUI(layout=self.layout, app=self.app)
+            self.pluginName = self.ui.pluginName
+            self.connect_signals_at_init()
 
         self.ui.thick_entry.set_value(18.0)
         self.ui.ratio_radio.set_value('factor')

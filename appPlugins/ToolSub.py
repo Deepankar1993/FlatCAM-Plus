@@ -50,6 +50,7 @@ class ToolSub(AppTool):
         self.ui = SubUI(layout=self.layout, app=self.app)
         self.pluginName = self.ui.pluginName
         self.connect_signals_at_init()
+        self.mark_ui_built()
 
         # QTimer for periodic check
         self.check_thread = QtCore.QTimer()
@@ -205,10 +206,12 @@ class ToolSub(AppTool):
         self.new_solid_geometry = []
         self.target_options.clear()
 
-        self.clear_ui(self.layout)
-        self.ui = SubUI(layout=self.layout, app=self.app)
-        self.pluginName = self.ui.pluginName
-        self.connect_signals_at_init()
+        rebuilt = self.needs_ui_rebuild()
+        if rebuilt:
+            self.clear_ui(self.layout)
+            self.ui = SubUI(layout=self.layout, app=self.app)
+            self.pluginName = self.ui.pluginName
+            self.connect_signals_at_init()
 
         self.ui.tools_frame.show()
         self.ui.close_paths_cb.setChecked(self.app.options["tools_sub_close_paths"])

@@ -14,7 +14,6 @@ from PyQt6 import QtCore, QtGui
 
 from appGUI.ObjectUI import ObjectUI
 from appCommon.Common import LoudDict
-from appGUI.PlotCanvasLegacy import ShapeCollectionLegacy
 from appGUI.VisPyVisuals import ShapeCollection
 
 from shapely.ops import unary_union
@@ -97,6 +96,7 @@ class FlatCAMObj(QtCore.QObject):
             self.mark_shapes = ShapeCollection(parent=self.app.plotcanvas.view.scene, layers=1, pool=self.app.pool,
                                                fcoptions=self.app.options)
         else:
+            from appGUI.PlotCanvasLegacy import ShapeCollectionLegacy   # matplotlib: legacy engine only
             self.shapes = ShapeCollectionLegacy(obj=self, app=self.app, name=name)
             self.mark_shapes = ShapeCollectionLegacy(obj=self, app=self.app, name=name + "_mark_shapes")
 
@@ -127,6 +127,39 @@ class FlatCAMObj(QtCore.QObject):
 
     def __del__(self):
         pass
+
+    # The embedded source (Gerber / Excellon / DXF text) is saved in projects and by "Save Source".
+    # After a move it is rebuilt from the geometry when it is next read, not on every move.
+    @property
+    def source_file(self):
+        regen = self.__dict__.get('_source_regen')
+        if regen is not None:
+            self.__dict__['_source_regen'] = None
+            self.__dict__['_source_file'] = regen()
+        return self.__dict__.get('_source_file', '')
+
+    @source_file.setter
+    def source_file(self, value):
+        self.__dict__['_source_regen'] = None
+        self.__dict__['_source_file'] = value
+
+    def mark_source_stale(self):
+        """The geometry moved: rebuild the embedded source from it when it is next read."""
+        exporter = {'gerber': 'export_gerber', 'excellon': 'export_excellon', 'geometry': 'export_dxf'}.get(self.kind)
+        if exporter is None:
+            return
+
+        def regen():
+            return getattr(self.app.f_handlers, exporter)(
+                obj_name=self.obj_options['name'], filename=None, local_use=self, use_thread=False)
+        self.__dict__['_source_regen'] = regen
+
+    def shift_plot(self, dx, dy):
+        """Move what is drawn by (dx, dy) without tessellating it again (3D engine).
+        False when the object has to be plotted again instead."""
+        translate = getattr(self.shapes, 'translate', None)
+        return bool(translate is not None and self.kind in ('gerber', 'excellon', 'geometry') and
+                    translate(dx, dy))
 
     def __str__(self):
         return "<FlatCAMObj({:12s}): {:20s}>".format(self.kind, self.obj_options["name"])
@@ -315,7 +348,7 @@ class FlatCAMObj(QtCore.QObject):
         """
 
         self.muted_ui = True
-        self.app.log.debug(str(inspect.stack()[1][3]) + "--> FlatCAMObj.build_ui()")
+        self.app.log.debug(str(sys._getframe(1).f_code.co_name) + "--> FlatCAMObj.build_ui()")
 
         try:
             # HACK: disconnect the scale entry signal since on focus out event will trigger an undesired scale()
@@ -431,7 +464,7 @@ class FlatCAMObj(QtCore.QObject):
 
         :return: None
         """
-        self.app.log.debug(str(inspect.stack()[1][3]) + " --> FlatCAMObj.to_form()")
+        self.app.log.debug(str(sys._getframe(1).f_code.co_name) + " --> FlatCAMObj.to_form()")
         for option in self.obj_options:
             try:
                 self.set_form_item(option)
@@ -445,7 +478,7 @@ class FlatCAMObj(QtCore.QObject):
         :return: None
         :rtype: None
         """
-        self.app.log.debug(str(inspect.stack()[1][3]) + "--> FlatCAMObj.read_form()")
+        self.app.log.debug(str(sys._getframe(1).f_code.co_name) + "--> FlatCAMObj.read_form()")
         for option in self.obj_options:
             try:
                 self.read_form_item(option)
@@ -1006,6 +1039,18 @@ class FlatCAMObj(QtCore.QObject):
         self._drawing_tolerance = value if self.units == 'MM' or not self.units else value / 25.4
 
     def delete(self):
+        if not self.app.use_3d_engine:
+            # the 2D engine gives each shape collection its own matplotlib axes: drop this object's,
+            # or every later redraw keeps drawing the axes of every object deleted this session
+            try:
+                fig = self.app.plotcanvas.figure
+                for coll in (getattr(self, 'shapes', None), getattr(self, 'mark_shapes', None),
+                             getattr(self, 'annotation', None)):
+                    ax = getattr(coll, 'axes', None)
+                    if ax is not None and ax in fig.axes:
+                        fig.delaxes(ax)
+            except Exception as e:
+                self.app.log.debug("FlatCAMObj.delete() axes --> %s" % str(e))
         # Free resources
         del self.ui
         del self.obj_options

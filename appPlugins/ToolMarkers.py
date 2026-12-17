@@ -180,10 +180,12 @@ class ToolMarkers(AppTool):
     def set_tool_ui(self):
         self.units = self.app.app_units
 
-        self.clear_ui(self.layout)
-        self.ui = MarkersUI(layout=self.layout, app=self.app)
-        self.pluginName = self.ui.pluginName
-        self.connect_signals_at_init()
+        rebuilt = self.needs_ui_rebuild()
+        if rebuilt:
+            self.clear_ui(self.layout)
+            self.ui = MarkersUI(layout=self.layout, app=self.app)
+            self.pluginName = self.ui.pluginName
+            self.connect_signals_at_init()
 
         self.ui.thick_entry.set_value(self.app.options["tools_markers_thickness"])
         self.ui.l_entry.set_value(float(self.app.options["tools_markers_length"]))

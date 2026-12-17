@@ -44,6 +44,7 @@ class RulesCheck(AppTool):
         self.ui = RulesUI(layout=self.layout, app=self.app)
         self.pluginName = self.ui.pluginName
         self.connect_signals_at_init()
+        self.mark_ui_built()
 
         # list to hold the temporary objects
         self.objs = []
@@ -144,10 +145,12 @@ class RulesCheck(AppTool):
         self.tool_finished.connect(self.on_tool_finished)
 
     def set_tool_ui(self):
-        self.clear_ui(self.layout)
-        self.ui = RulesUI(layout=self.layout, app=self.app)
-        self.pluginName = self.ui.pluginName
-        self.connect_signals_at_init()
+        rebuilt = self.needs_ui_rebuild()
+        if rebuilt:
+            self.clear_ui(self.layout)
+            self.ui = RulesUI(layout=self.layout, app=self.app)
+            self.pluginName = self.ui.pluginName
+            self.connect_signals_at_init()
 
         # all object combobox default as disabled
         self.ui.copper_t_object.setDisabled(True)

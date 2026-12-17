@@ -14,7 +14,6 @@ from appCommon.Common import GracefulException as grace
 # from scipy.spatial import Delaunay
 
 from appParsers.ParseSVG import svgparselength, svgparse_viewbox, getsvggeo, getsvgtext
-from appParsers.ParseDXF import getdxfgeo
 
 from numpy.linalg import solve
 
@@ -28,7 +27,6 @@ from copy import copy
 from rtree import index as rtindex
 from lxml import etree as ET
 from io import StringIO
-import ezdxf
 
 import math
 
@@ -47,7 +45,6 @@ from shapely import union, difference
 # ---------------------------------------
 # NEEDED for Legacy mode
 # Used for solid polygons in Matplotlib
-from descartes.patch import PolygonPatch    # noqa
 # ---------------------------------------
 
 import logging
@@ -1321,6 +1318,9 @@ class Geometry(object):
         # Multi-geo Geometry Object
         self.multigeo = True
 
+        # ezdxf is imported on first use (it costs ~0.5 s at startup)
+        import ezdxf
+        from appParsers.ParseDXF import getdxfgeo
         # Parse into list of shapely objects
         dxf = ezdxf.readfile(filename)
         geos = getdxfgeo(dxf)
@@ -7832,6 +7832,42 @@ class CNCjob(Geometry):
 
         self.create_geometry()
         self.app.proc_container.new_text = ''
+
+
+def translate_many(structs, dx, dy, seqs=(list,)):
+    """
+    affinity.translate for several geometries / nested sequences of them in ONE vectorised shapely
+    call (a per-geometry translate costs ~60 us of Python each, seconds on a real board).
+    Items that are not geometries are kept as they are; the nesting is preserved.
+
+    :param structs: list of geometries or (nested) ``seqs`` of geometries
+    :return:        list, one translated struct per input struct
+    """
+    leaves = []
+
+    def collect(o):
+        if isinstance(o, seqs):
+            for x in o:
+                collect(x)
+        elif isinstance(o, BaseGeometry):
+            leaves.append(o)
+
+    for st in structs:
+        collect(st)
+    if not leaves:
+        return list(structs)
+    arr = np.empty(len(leaves), dtype=object)
+    arr[:] = leaves
+    moved = iter(shapely.transform(arr, lambda c: c + (dx, dy)))
+
+    def rebuild(o):
+        if isinstance(o, seqs):
+            return type(o)(rebuild(x) for x in o)
+        if isinstance(o, BaseGeometry):
+            return next(moved)
+        return o
+
+    return [rebuild(st) for st in structs]
 
 
 def flatten_shapely_geometry(geometry, simplify_tolerance: float = 0.0) -> list:

@@ -24,6 +24,10 @@ MODULES = [
     "test_xtool_adapter",
     "test_xtool_export_helpers",
     "test_quick_plugins",
+    "test_recipes",
+    "test_board_job",
+    "test_toolpath",
+    "test_panel_layout",
 ]
 
 

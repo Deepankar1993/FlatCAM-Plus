@@ -56,8 +56,8 @@ class ToolJobAutomation(AppTool):
         self.form_fields = {}           # key -> (field_dict, widget) for the selected step
         self._selected_uid = None
 
-        self.ui = JobAutomationUI(layout=self.layout, app=self.app)
-        self.pluginName = self.ui.pluginName
+        self.build_panel()
+        self.mark_ui_built()
 
     # ------------------------------------------------------------------- shell
     def run(self, toggle=True):
@@ -108,10 +108,16 @@ class ToolJobAutomation(AppTool):
         # without colliding with any shortcut in appPlugins/*.py.
         AppTool.install(self, icon, separator, shortcut='Ctrl+Alt+J', **kwargs)
 
-    def set_tool_ui(self):
+    def build_panel(self):
         self.clear_ui(self.layout)
         self.ui = JobAutomationUI(layout=self.layout, app=self.app)
         self.pluginName = self.ui.pluginName
+        self.connect_signals_at_init()
+
+    def set_tool_ui(self):
+        if self.needs_ui_rebuild():
+            self.build_panel()
+        self.ui.recipe_bar.refresh()
 
         try:
             self.ui.outdir_entry.set_value(self.app.options.get("tools_job_auto_output_dir", ""))
@@ -131,7 +137,6 @@ class ToolJobAutomation(AppTool):
             pass
         self._auto_pick_drills()
 
-        self.connect_signals_at_init()
         self._on_preset_changed(self.ui.preset_combo.currentIndex())
         self.build_table()
         self._clear_step_form()
@@ -140,6 +145,8 @@ class ToolJobAutomation(AppTool):
         self._set_quickstart_collapsed(bool(self.job.steps))
 
     def connect_signals_at_init(self):
+        self.ui.recipe_bar.apply_fn = self.apply_recipe
+        self.ui.recipe_bar.capture_fn = self.capture_recipe
         self.ui.top_import_btn.clicked.connect(lambda: self._import(self.app.f_handlers.open_gerber, True))
         self.ui.drills_import_btn.clicked.connect(lambda: self._import(self.app.f_handlers.open_excellon, False))
         self.ui.outline_import_btn.clicked.connect(lambda: self._import(self.app.f_handlers.open_gerber, True))
@@ -253,6 +260,9 @@ class ToolJobAutomation(AppTool):
             return
         job.units = self.ui.units_combo.currentText()
         self.job = job
+        recipe = self.ui.recipe_bar.current()
+        if recipe is not None:
+            recipe.apply_to_job(job)
         self._normalize_steps()
         self.build_table()
         self._clear_step_form()
@@ -260,6 +270,22 @@ class ToolJobAutomation(AppTool):
         self.ui.status_label.setText(_("Created %d steps. Select a step to edit it.")
                                      % len(self.job.enabled_steps()))
         self.app.inform.emit('[success] %s' % _("Plan created. You can now edit each step."))
+
+    def apply_recipe(self, recipe):
+        """Write a mill recipe's values into the current plan (a new plan gets them on Create)."""
+        if not self.job.steps:
+            self.ui.status_label.setText(_("Recipe '%s' will be used when you create the plan.") % recipe.name)
+            return
+        recipe.apply_to_job(self.job)
+        self.build_table()
+        self._clear_step_form()
+        self.ui.status_label.setText(_("Recipe '%s' applied to the plan.") % recipe.name)
+
+    def capture_recipe(self, name, machine, material):
+        from appAutomation.recipes import Recipe
+        if not self.job.steps:
+            raise ValueError(_("Create a plan first: the recipe is taken from its step values."))
+        return Recipe.from_job(name, self.job, machine, material)
 
     def _normalize_steps(self):
         """Fill each step with its schema defaults so it is fully specified and the
@@ -653,7 +679,8 @@ class ToolJobAutomation(AppTool):
             self.app.inform.emit('[ERROR_NOTCL] %s' % _("Tcl shell is not initialized."))
             return
         try:
-            lines = compile_job_lines(self.job)
+            # outputs of an earlier run keep their objects: this run's get free names
+            lines = compile_job_lines(job_model.with_unique_outputs(self.job, self.app.collection.get_names()))
         except CompileError as e:
             self.app.inform.emit('[ERROR_NOTCL] %s: %s' % (_("Compile error"), str(e)))
             return
@@ -785,6 +812,12 @@ class JobAutomationUI:
         title = FCLabel("%s" % self.pluginName, size=16, bold=True)
         title.setToolTip(_("Build and run a full board pipeline from loaded objects."))
         self.layout.addWidget(title)
+
+        # ---- Recipe: machine/material values for every step ----------------
+        from appPlugins.recipe_bar import RecipeBar
+        from appAutomation.recipes import KIND_MILL
+        self.recipe_bar = RecipeBar(app, KIND_MILL, apply_fn=lambda r: None, capture_fn=lambda *a: None)
+        self.layout.addWidget(self.recipe_bar)
 
         # ---- Quick start (collapsible once a plan exists) -----------------
         self.quickstart_toggle_btn = FCButton('%s' % _("▾ Quick Start"), bold=True)

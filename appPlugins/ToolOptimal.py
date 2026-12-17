@@ -46,6 +46,7 @@ class ToolOptimal(AppTool):
         self.ui = OptimalUI(layout=self.layout, app=self.app)
         self.pluginName = self.ui.pluginName
         self.connect_signals_at_init()
+        self.mark_ui_built()
 
         # this is the line selected in the textbox with the locations of the minimum
         self.selected_text = ''
@@ -176,9 +177,12 @@ class ToolOptimal(AppTool):
             pass
 
     def set_tool_ui(self):
-        self.clear_ui(self.layout)
-        self.ui = OptimalUI(layout=self.layout, app=self.app)
-        self.pluginName = self.ui.pluginName
+        rebuilt = self.needs_ui_rebuild()
+        if rebuilt:
+            self.clear_ui(self.layout)
+            self.ui = OptimalUI(layout=self.layout, app=self.app)
+            self.pluginName = self.ui.pluginName
+        # disconnect_signals() drops most of them, so they are always connected again
         self.disconnect_signals()
         self.connect_signals_at_init()
 

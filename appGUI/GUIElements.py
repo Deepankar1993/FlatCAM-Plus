@@ -178,7 +178,7 @@ class RadioSet(QtWidgets.QWidget):
             if choice['value'] == val:
                 choice['radio'].setChecked(True)
                 return
-        log.error(str(inspect.stack()[1][3]) + " -> Value given is not part of this RadioSet: %s" % str(val))
+        log.error(str(sys._getframe(1).f_code.co_name) + " -> Value given is not part of this RadioSet: %s" % str(val))
         log.error(str(self.choices))
 
     def setOptionsDisabled(self, options: list, val: bool) -> None:
@@ -272,7 +272,7 @@ class RadioSetCross(QtWidgets.QWidget):
             if choice['value'] == val:
                 choice['radio'].setChecked(True)
                 return
-        log.error(str(inspect.stack()[1][3]) + " -> Value given is not part of this RadioSet: %s" % str(val))
+        log.error(str(sys._getframe(1).f_code.co_name) + " -> Value given is not part of this RadioSet: %s" % str(val))
         log.error(str(self.choices))
 
     def setOptionsDisabled(self, options: list, val: bool) -> None:
@@ -2706,7 +2706,35 @@ class FCComboBox(QtWidgets.QComboBox):
 
     def on_model_changed(self, parent, first, last):
         if self.model().data(parent, QtCore.Qt.ItemDataRole.DisplayRole) == self.obj_type:
-            self.setCurrentIndex(first)
+            if self.isVisible():
+                self.setCurrentIndex(first)
+            else:
+                # a closed plugin's combo: selecting now would run its handlers on every loaded object;
+                # remember the new row and select it when the combo is shown or read
+                self._pending_last = QtCore.QPersistentModelIndex(self.model().index(first, 0, parent))
+
+    def _apply_pending_last(self):
+        pending = getattr(self, '_pending_last', None)
+        if pending is not None:
+            self._pending_last = None
+            if pending.isValid() and pending.parent() == self.rootModelIndex():
+                self.setCurrentIndex(pending.row())
+
+    def showEvent(self, event):
+        self._apply_pending_last()
+        super().showEvent(event)
+
+    def currentText(self):
+        self._apply_pending_last()
+        return super().currentText()
+
+    def currentIndex(self):
+        self._apply_pending_last()
+        return super().currentIndex()
+
+    def setCurrentIndex(self, index):
+        self._pending_last = None       # an explicit choice beats a remembered "newest object"
+        super().setCurrentIndex(index)
 
 
 class FCComboBox2(FCComboBox):
@@ -3260,9 +3288,9 @@ class FCButton(QtWidgets.QPushButton):
 
 
 class FCLabel(QtWidgets.QLabel):
-    clicked = QtCore.Signal(bool)
-    right_clicked = QtCore.Signal(bool)
-    middle_clicked = QtCore.Signal(bool)
+    clicked = QtCore.pyqtSignal(bool)
+    right_clicked = QtCore.pyqtSignal(bool)
+    middle_clicked = QtCore.pyqtSignal(bool)
 
     def __init__(self, title=None, color=None, b_color=None, bold=None, size=None, parent=None):
         """

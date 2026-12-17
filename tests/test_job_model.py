@@ -130,6 +130,20 @@ def test_new_step_id_is_stable():
     assert jm.new_step_id([1, 2, 3]) == 4
 
 
+def test_with_unique_outputs_points_later_steps_at_new_names():
+    job = jm.Job(steps=[jm.Step(jm.ISOLATE, {"name": "top", "outname": "iso"}),
+                        jm.Step(jm.CNCJOB, {"name": "iso", "outname": "cnc"}),
+                        jm.Step(jm.EXPORT_GCODE, {"name": "cnc", "filename": "a.nc"})])
+    got = jm.with_unique_outputs(job, {"top", "iso", "cnc", "cnc_1"})
+    p = [s.params for s in got.steps]
+    assert p[0] == {"name": "top", "outname": "iso_1"}
+    assert p[1] == {"name": "iso_1", "outname": "cnc_2"}
+    assert p[2]["name"] == "cnc_2"
+    assert job.steps[0].params["outname"] == "iso"          # the plan itself is unchanged
+    same = jm.with_unique_outputs(job, {"top"})
+    assert [s.params for s in same.steps] == [s.params for s in job.steps]
+
+
 def _run_all():
     fns = [v for k, v in sorted(globals().items())
            if k.startswith("test_") and callable(v)]

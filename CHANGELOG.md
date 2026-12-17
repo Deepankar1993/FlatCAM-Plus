@@ -8,6 +8,66 @@ CHANGELOG for FlatCAM Evo beta
 
 =================================================
 
+17.12.2026  (Board to Job picks the panel; better panel packing; 2D engine fixes)
+
+- Board to Job with no folder: uses the selected objects when they include a top copper layer, else the Board Panel's layers when a panel is loaded (the original boards loaded next to it are no longer picked by mistake), else every loaded object as before. With several panels loaded it asks you to select the one to use.
+- Board Panel packs mixed board sizes better: besides rows of copies it tries max-rects packing (each copy into the free space it fits best, in several orders) and keeps the layout that fits the most copies, then the most compact one. Example: a 60 x 60 board and eight 40 x 20 boards now fill a 100 x 100 blank (rows fitted 7 of the 8).
+- 2D (legacy) engine: a shape layer's redraw removed old patches but not old lines, so removed shapes stayed on screen and every redraw stacked another copy of each line (the Toolpath Preview trail, measurements ...). Fixed.
+- 2D engine: a deleted object's drawing layers (matplotlib axes) stayed on the figure, so every later redraw also drew them; they are now removed. The overlay layers no longer lay out their (hidden) axis ticks: and overlay layers with nothing on them (most plugins' layers) are skipped. On the test run a full redraw went from 0.44 s to under 0.17 s; the longest freeze making a panel on the 2D engine went from 1.2 s to 0.6 s, Board to Job (xTool) from 0.9 s to 0.3 s.
+- Toolpath Preview: playback follows the clock (x1 is real time even when frames come slower, as on the 2D engine), and a frame that costs more than its slot still leaves a full slot (50 ms) for input before the next.
+- features_smoke.py runs on the 2D engine with FC_TEST_LEGACY=1; new checks: Board to Job uses the panel / the selection, mixed-size packing, 300 random layouts stay valid.
+
+16.12.2026  (Board Panel: several boards on one blank)
+
+- New plugin Board Panel (Plugins menu). Select the Gerber and drill objects of a board in the project list and add it; add as many different boards as you like, each with its number of copies. Set the blank (width, height, margin from the edges, spacing between copies) and whether boards may be turned 90 degrees.
+- Arrange fits the copies on the blank (rows of copies, flat and turned, and max-rects packing; the layout fitting the most copies is kept), shows them on the canvas and says how many fit and how much of the blank is used; copies that do not fit are named.
+- Make the panel builds, on a worker thread, one object per layer with every copy in place: panel-F_Cu, panel-Edge_Cuts, panel-PTH ... (KiCad-style names, so xTool Job and the other plugins find them). Like layers of boards from different CAD tools are merged (F_Cu with .GTL, Edge_Cuts with .GKO ...). The panel isolates, drills and cuts out like any board.
+- On the 9-layer test board: 5 copies on a 200 x 150 mm blank made in 0.8 s, window never frozen more than 0.3 s.
+- New pure module appAutomation/panel_layout.py; tests/test_panel_layout.py (headless) and Board Panel checks in features_smoke.py.
+
+16.12.2026  (Toolpath Preview: run time, animated run, copper check)
+
+- New plugin Toolpath Preview (Plugins menu). Pick a CNC job: it reads the G-code on a worker thread and shows the estimated run time (cutting, rapid moves at your machine's rapid rate, dwells), lengths and plunges. Arcs (G2/G3 by I/J or R), inch and relative moves are understood; acceleration is not counted.
+- Play / Pause / Restart animate the tool along the job on the canvas (red while cutting, green above the board) at x1 to x500, with a slider to jump anywhere; the cut so far is drawn behind it.
+- Copper check: for a copper layer and the bit (the CNC job's tool) or laser beam (xTool Job's line width), marks where copper areas are closer than the tool can cut between and where tracks are thinner than a set width; click a line in the list to go there. Runs on a worker thread (the 9-layer test board's top copper: under 0.2 s).
+- New pure modules appAutomation/toolpath.py and appAutomation/track_check.py; tests/test_toolpath.py (headless) and Toolpath Preview checks in features_smoke.py.
+
+16.12.2026  (Board to Job: one click from board files to machine files)
+
+- New plugin Board to Job (Plugins menu): pick a folder of board files (e.g. a KiCad plot folder; empty = the objects already loaded), Mill or Laser (xTool) and a recipe, then Make the Job. The layers are found from the file names and shown.
+- Mill: loads only the top copper, outline and drill files and writes isolation, drilling and cutout G-code with the recipe's values (one-sided; a bottom copper layer is reported as not milled). Only the objects the job made are drawn afterwards, on worker threads.
+- Laser: fills xTool Job with the folder's layers and the laser recipe and runs its export (SVGs, job.txt, laser sheet PDF, drilling/outline files). xTool Job reports the end of every export (export_done_sig).
+- On the 9-layer test board: milling job 2.6-3.2 s with the window never frozen longer than about 0.36 s; xTool job about 11 s, the longest freezes (about 0.6 s) while its 9 layers load.
+- Running a plan again (Board to Job or Job Automation) no longer reuses the first run's objects: FlatCAM renames a new object whose name exists (x -> x_1) and the next step used to read the old x; the run's outputs now get free names first and the later steps follow them. A folder's files are reused only when this very file is loaded already; another board's file of the same name is loaded as name_2.
+- Board to Job: a relative output folder is relative to the saved project (as in xTool Job); an unexpected error ends the run instead of leaving the button disabled; Stop is off while the xTool export (which cannot be interrupted) runs.
+- New tests: tests/test_board_job.py (headless); features_smoke.py checks both machines, the layers found and the window staying responsive.
+
+16.12.2026  (saved recipes per machine and material)
+
+- Recipes: Job Automation and xTool Job have a Recipe list. A mill recipe holds the isolation tool, passes and overlap, the CNC depth, travel height, feeds and spindle speed, the drilling depth/feed and the cutout tool, tabs and through-board depth; a laser recipe holds the xTool line width, step, gap, kerf and the engrave/score speed and power. Picking a recipe fills in its values (in Job Automation also the steps of an existing plan); the ⋯ menu saves the current values as 'Machine · Material', deletes, imports and exports recipes.
+- Recipes are stored in millimetres in recipes.json in the FlatCAM settings folder and converted when the project is in inches. Two built-in starting points (3018 GRBL on FR4, xTool M2 10 W on FR4 copper); a recipe of your own with the same name replaces the built-in one. A laser recipe above the M2 speed limits warns and is capped as before.
+- New tests: tests/test_recipes.py (headless), tests/features_smoke.py (real App).
+
+16.12.2026  (opening files without freezing the window; legacy 2D engine fixed)
+
+- Gerber and Excellon files are parsed in the helper processes instead of on worker threads; the parse no longer competes with the window for Python's GIL, so the window keeps responding while a board loads (longest freeze while opening a 9-layer board: about 1.3-1.6 s before, about 0.2-0.25 s now). Only the data the parse produced is copied onto the object. If a helper is not available, is replaced by New Project, or Stop is pressed, the file is parsed on the worker thread as before.
+- A plugin that is closed no longer runs its 'newest object' selection for every object loaded; its list picks the newest object when it is shown or read.
+- The Project tree reads the colour theme once instead of on every repaint.
+- Calculators and Job Automation no longer build their panel twice; Milling builds its panel while the app is idle after start, so the first open of each is faster (Milling 159 -> about 100 ms).
+- Fixed: the legacy 2D (matplotlib) graphics engine failed to draw with matplotlib 3.5 and newer ('ArtistList' object has no attribute 'clear'); also the axis, HUD and workspace outline removal.
+- Still slow: opening a saved project freezes the window for up to about 1 s while New Project rebuilds every plugin.
+- New test: tests/legacy_dxf_smoke.py (3D and 2D engines, DXF export/import, project round trip); ui_speed_smoke.py has loading checks.
+
+16.12.2026  (faster UI: plugin buttons, panels, Move to Origin, startup)
+
+- Plugin buttons (toolbar, menu, Quick Plugins bar, shortcuts) only open their plugin: a second click on an open plugin no longer closes it, a click while it is opening is ignored, and the busy cursor shows at once. The menu entries open the plugin on the next turn of the event loop, so the menu closes first. Distance, Object Distance and Move keep their on/off toggle.
+- Plugin panels are built once and reused (rebuilt only when the units or the decimals change); before, about 30 plugins built their whole panel again on every open.
+- xTool Job: opening the plugin no longer places the registration marks on the GUI thread (up to 5-6 s with a full board loaded); the placement, keep-out and no-go geometry are computed on a worker and the marks drawn when ready. Export waits for a placement still running instead of exporting the old marks.
+- Move to Origin: the geometry is moved with one vectorised call (Gerber and Excellon), the drawn shapes are shifted in place instead of re-plotted, and the embedded source files are no longer re-exported for every object; each is rebuilt the first time it is read (save source, project save, copy).
+- Faster start: matplotlib (only the legacy 2D engine needs it), ezdxf (DXF import/export) and the OpenGL tessellator are imported on first use; the multiprocessing pool starts on first use or a few seconds after the window is up.
+- Status messages no longer pump the event loop from inside a pump (one object's creation could run inside another's while a project loaded); debug logging no longer calls inspect.stack(), which read source files from disk.
+- New test: tests/ui_speed_smoke.py.
+
 15.12.2026  (xTool: marks follow a moved board)
 
 - xTool Job: with Outside / Inside (auto) placement the registration marks are placed again at export when the board was moved after they were placed (e.g. Move to Origin); before, the export failed with "Mark A is outside the board". The board shape is no longer read from a stale cache after a move. Manual placement keeps its marks; its error now says to click Suggest marks.

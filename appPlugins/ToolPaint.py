@@ -12,7 +12,7 @@ from appTool import AppTool
 from appGUI.GUIElements import VerticalScrollArea, FCLabel, FCButton, FCFrame, GLay, FCComboBox, FCCheckBox, \
     FCComboBox2, RadioSet, FCDoubleSpinner, FCInputDoubleSpinner, FCTable
 
-from matplotlib.backend_bases import KeyEvent as mpl_key_event
+from appCommon.mpl_lazy import mpl_key_event
 
 import logging
 from copy import deepcopy
@@ -59,6 +59,7 @@ class ToolPaint(AppTool, Gerber):
         self.ui = PaintUI(layout=self.layout, app=self.app)
         self.pluginName = self.ui.pluginName
         self.connect_signals_at_init()
+        self.mark_ui_built()
 
         # #############################################################################
         # ########################## VARIABLES ########################################
@@ -266,10 +267,12 @@ class ToolPaint(AppTool, Gerber):
         self.app.cleanup.connect(self.set_tool_ui)
 
     def set_tool_ui(self):
-        self.clear_ui(self.layout)
-        self.ui = PaintUI(layout=self.layout, app=self.app)
-        self.pluginName = self.ui.pluginName
-        self.connect_signals_at_init()
+        rebuilt = self.needs_ui_rebuild()
+        if rebuilt:
+            self.clear_ui(self.layout)
+            self.ui = PaintUI(layout=self.layout, app=self.app)
+            self.pluginName = self.ui.pluginName
+            self.connect_signals_at_init()
 
         self.form_fields = {
             "tools_paint_overlap":   self.ui.paintoverlap_entry,
@@ -429,7 +432,7 @@ class ToolPaint(AppTool, Gerber):
         app_mode = self.app.options["global_app_level"]
         self.change_level(app_mode)
 
-        self.ui.tools_table.drag_drop_sig.connect(self.rebuild_ui)
+        self.connect_once(self.ui.tools_table.drag_drop_sig, self.rebuild_ui)
 
     def change_level(self, level):
         """

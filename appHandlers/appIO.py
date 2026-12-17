@@ -9,6 +9,7 @@ from appEditors.appGerberEditor import AppGerberEditor
 from appGUI.GUIElements import FCFileSaveDialog, FCMessageBox
 from camlib import to_dict, dict2obj, ET, ParseError
 from appParsers.ParseHPGL2 import HPGL2
+from appParsers.parse_worker import parse_file as parse_in_helper
 
 from appObjects.ObjectCollection import GerberObject, ExcellonObject, GeometryObject, ScriptObject, CNCJobObject
 
@@ -2038,7 +2039,7 @@ class appIO(QtCore.QObject):
 
             # Opening the file happens here
             try:
-                parse_ret_val = gerber_obj.parse_file(filename)
+                parse_ret_val = parse_in_helper(gerber_obj, 'gerber', filename, self.app)
             except IOError:
                 app_obj.inform.emit('[ERROR_NOTCL] %s: %s' % (_("Failed to open file"), filename))
                 return "fail"
@@ -2117,7 +2118,7 @@ class appIO(QtCore.QObject):
         def obj_init(excellon_obj, app_obj):
             # populate excellon_obj.tools dict
             try:
-                ret = excellon_obj.parse_file(filename=filename)
+                ret = parse_in_helper(excellon_obj, 'excellon', filename, self.app)
                 if ret == "fail":
                     app_obj.log.debug("Excellon parsing failed.")
                     self.inform.emit('[ERROR_NOTCL] %s' % _("This is not Excellon file."))

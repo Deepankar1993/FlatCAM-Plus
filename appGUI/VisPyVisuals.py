@@ -176,6 +176,11 @@ class ShapeGroup(object):
         if update:
             self._collection.redraw([])             # Skip waiting results
 
+    def translate(self, dx, dy):
+        """Shift this group's drawn shapes by (dx, dy) without tessellating them again; the caller
+        redraws the collection. False when a shape is not tessellated yet (plot it instead)."""
+        return self._collection.translate(dx, dy, self._indexes)
+
     def redraw(self, update_colors=None):
         """
         Redraws shape collection
@@ -641,6 +646,31 @@ class ShapeCollectionVisual(CompoundVisual):
                 )
             except Exception as e:
                 print("VisPyVisuals.ShapeCollectionVisual.redraw() --> Update colors error = %s." % str(e))
+
+    def translate(self, dx, dy, indexes):
+        """Shift the ready line / mesh buffers of ``indexes`` in place. Moving an object this way
+        costs a fraction of re-plotting it (no simplify, no GLU tessellation in the pool).
+        Returns False, changing nothing, if any of the shapes is still being tessellated."""
+        self.results_lock.acquire(True)
+        try:
+            if any(i in self.results or 'line_pts' not in self.data.get(i, {}) for i in indexes):
+                return False
+            new = []        # computed first, assigned only when every shape could be shifted
+            try:
+                for i in indexes:
+                    for k in ('line_pts', 'mesh_vertices'):
+                        if len(self.data[i][k]):
+                            arr = np.array(self.data[i][k], dtype=float)
+                            arr[:, 0] += dx
+                            arr[:, 1] += dy
+                            new.append((i, k, arr.tolist()))
+            except (ValueError, IndexError, TypeError):
+                return False
+            for i, k, pts in new:
+                self.data[i][k] = pts
+            return True
+        finally:
+            self.results_lock.release()
 
     def lock_updates(self):
         self.update_lock.acquire(True)

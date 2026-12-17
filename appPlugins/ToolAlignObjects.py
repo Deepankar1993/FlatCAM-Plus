@@ -45,6 +45,7 @@ class AlignObjects(AppTool):
         self.ui = AlignUI(layout=self.layout, app=self.app)
         self.pluginName = self.ui.pluginName
         self.connect_signals_at_init()
+        self.mark_ui_built()
 
         self.mr = None
 
@@ -138,10 +139,12 @@ class AlignObjects(AppTool):
 
     def set_tool_ui(self):
 
-        self.clear_ui(self.layout)
-        self.ui = AlignUI(layout=self.layout, app=self.app)
-        self.pluginName = self.ui.pluginName
-        self.connect_signals_at_init()
+        rebuilt = self.needs_ui_rebuild()
+        if rebuilt:
+            self.clear_ui(self.layout)
+            self.ui = AlignUI(layout=self.layout, app=self.app)
+            self.pluginName = self.ui.pluginName
+            self.connect_signals_at_init()
 
         self.reset_fields()
 
