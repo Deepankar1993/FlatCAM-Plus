@@ -8,6 +8,12 @@ CHANGELOG for FlatCAM Evo beta
 
 =================================================
 
+17.12.2026  (8.998.15 - release: speed work, saved recipes, Board to Job, Toolpath Preview, Board Panel)
+
+- Release 8.998.15 bundles the work below since 8.998.14: faster UI (Gerber/Excellon open without freezing the window, fast plugin buttons, background xTool marks), legacy 2D engine fixes, saved recipes per machine and material, Board to Job, Toolpath Preview and Board Panel.
+
+=================================================
+
 17.12.2026  (Board to Job picks the panel; better panel packing; 2D engine fixes)
 
 - Board to Job with no folder: uses the selected objects when they include a top copper layer, else the Board Panel's layers when a panel is loaded (the original boards loaded next to it are no longer picked by mistake), else every loaded object as before. With several panels loaded it asks you to select the one to use.

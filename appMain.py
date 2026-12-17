@@ -182,8 +182,8 @@ class App(QtCore.QObject):
     # version = 1.0
     # full dotted version, kept in lockstep with the git tag / installer MyAppVersion;
     # used by Help -> Check for Updates to compare against the newest GitHub release tag
-    version_str = "8.998.14"
-    version_date = "2026/12/03"
+    version_str = "8.998.15"
+    version_date = "2026/12/17"
     beta = True
     engine = '3D'
 
